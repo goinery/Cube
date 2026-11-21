@@ -14,9 +14,12 @@ export function watchAutosave<T>(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let writing = false;
   let detached = false;
-  const flush = () => {
+  const cancelTimer = () => {
     clearTimeout(timer);
     timer = undefined;
+  };
+  const flush = () => {
+    cancelTimer();
     if (!dirty || !options.enabled() || writing) return;
     if (!detached && !options.ready()) return;
     dirty = false;
@@ -34,15 +37,21 @@ export function watchAutosave<T>(options: {
     }
   };
   const schedule = () => {
-    clearTimeout(timer);
-    if (dirty && options.enabled() && options.ready())
+    if (timer === undefined && !writing && dirty && options.enabled() && options.ready())
       timer = setTimeout(flush, options.delay ?? 600);
   };
   const unsubscribe = options.subscribe(() => {
     const next = options.read();
-    dirty ||= !options.equal(previous, next);
+    const enabled = options.enabled();
+    const changed = enabled && !options.equal(previous, next);
     previous = next;
-    if (!options.enabled()) dirty = false;
+    dirty = enabled && (dirty || changed);
+    if (!dirty) {
+      if (timer !== undefined) cancelTimer();
+      return;
+    }
+    // Camera labels and FPS updates must not postpone an outstanding edit.
+    if (timer !== undefined && (changed || !options.ready())) cancelTimer();
     schedule();
   });
   const hide = () => { if (document.visibilityState === 'hidden') flush(); };
