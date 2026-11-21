@@ -39,12 +39,7 @@ export function capGeometry(def: Definition, tile: TileDefinition) {
         normal.dot(origin) + constant,
       );
     });
-  const positions: number[] = [],
-    uv: number[] = [],
-    normals: number[] = [],
-    colors: number[] = [],
-    indices: number[] = [],
-    count = tile.outline.length;
+  const count = tile.outline.length;
   // The exposed lip and shallow crown follow the three-by-three profile.
   // Keep the original back depth so the cap still seats on its chassis.
   const rings = [
@@ -59,25 +54,32 @@ export function capGeometry(def: Definition, tile: TileDefinition) {
     [0.82, 0.009],
     [0.52, 0.013],
   ];
-  const point = new T.Vector3();
+  const vertexCount = rings.length * count + 2;
+  const positions = new Float32Array(vertexCount * 3);
+  const uv = new Float32Array(vertexCount * 2);
+  const normals = new Float32Array(vertexCount * 3);
+  const colors = new Float32Array(vertexCount * 3);
+  const indices: number[] = [];
+  const point = new T.Vector3(), world = new T.Vector3();
+  const faceCenter = v(face.center);
+  const tangent = new T.Vector3(), profile = new T.Vector3();
+  const hx2 = Math.max(tile.center[0] - extent.x, extent.x + extent.w - tile.center[0]) ** 2;
+  const hy2 = Math.max(tile.center[1] - extent.y, extent.y + extent.h - tile.center[1]) ** 2;
+  let cursor = 0;
   const vertex = (x: number, y: number, z: number, normal: T.Vector3) => {
     point.set(x, y, z);
     trimCapVertex(point, seams, normal);
     x = tile.center[0] + point.x;
     y = tile.center[1] + point.y;
-    positions.push(...facePoint(face, [x, y], z).sub(home).toArray());
-    uv.push((x - rect.x) / rect.w, (y - rect.y) / rect.h);
-    normals.push(
-      ...right
-        .clone()
-        .multiplyScalar(normal.x)
-        .addScaledVector(up, normal.y)
-        .addScaledVector(faceNormal, normal.z)
-        .normalize()
-        .toArray(),
-    );
+    world.copy(faceCenter).addScaledVector(right, x).addScaledVector(up, y)
+      .addScaledVector(faceNormal, z).sub(home).toArray(positions, cursor * 3);
+    uv[cursor * 2] = (x - rect.x) / rect.w;
+    uv[cursor * 2 + 1] = (y - rect.y) / rect.h;
+    world.copy(right).multiplyScalar(normal.x).addScaledVector(up, normal.y)
+      .addScaledVector(faceNormal, normal.z).normalize().toArray(normals, cursor * 3);
     const shade = z < -0.026 ? 0.82 + ((z + 0.045) / 0.019) * 0.18 : 1;
-    colors.push(shade, shade, shade);
+    colors.fill(shade, cursor * 3, cursor * 3 + 3);
+    cursor++;
   };
   for (const [ring, [scale, z]] of rings.entries())
     for (const [index, p] of tile.outline.entries()) {
@@ -86,30 +88,20 @@ export function capGeometry(def: Definition, tile: TileDefinition) {
       const previous = tile.outline[(index + count - 1) % count],
         next = tile.outline[(index + 1) % count],
         lower = rings[Math.max(0, ring - 1)],
-        upper = rings[Math.min(rings.length - 1, ring + 1)],
-        tangent = new T.Vector3(
+        upper = rings[Math.min(rings.length - 1, ring + 1)];
+      tangent.set(
           next[0] - previous[0],
           next[1] - previous[1],
           0,
-        ),
-        profile = new T.Vector3(
+        );
+      profile.set(
           (p[0] - tile.center[0]) * (upper[0] - lower[0]),
           (p[1] - tile.center[1]) * (upper[0] - lower[0]),
           upper[1] - lower[1],
-        ),
-        local = tangent.cross(profile).normalize();
+        );
+      const local = tangent.cross(profile).normalize();
       let depth = z;
       if (ring >= 7) {
-        const hx2 =
-            Math.max(
-              tile.center[0] - extent.x,
-              extent.x + extent.w - tile.center[0],
-            ) ** 2,
-          hy2 =
-            Math.max(
-              tile.center[1] - extent.y,
-              extent.y + extent.h - tile.center[1],
-            ) ** 2;
         depth = 0.005 + 0.01 * (1 - (x * x) / hx2) * (1 - (y * y) / hy2);
         local
           .set(
@@ -127,7 +119,7 @@ export function capGeometry(def: Definition, tile: TileDefinition) {
         b = ring * count + ((i + 1) % count);
       indices.push(a, b, a + count, b, b + count, a + count);
     }
-  const center = positions.length / 3;
+  const center = cursor;
   vertex(0, 0, 0.015, new T.Vector3(0, 0, 1));
   for (let i = 0; i < count; i++)
     indices.push(
@@ -135,15 +127,15 @@ export function capGeometry(def: Definition, tile: TileDefinition) {
       (rings.length - 1) * count + ((i + 1) % count),
       center,
     );
-  const back = positions.length / 3;
+  const back = cursor;
   vertex(0, 0, -0.045, new T.Vector3(0, 0, -1));
   for (let i = 0; i < count; i++) indices.push((i + 1) % count, i, back);
   const geo = new T.BufferGeometry();
-  geo.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('position', new T.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new T.BufferAttribute(uv, 2));
   geo.setIndex(indices);
-  geo.setAttribute('normal', new T.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geo.setAttribute('normal', new T.BufferAttribute(normals, 3));
+  geo.setAttribute('color', new T.BufferAttribute(colors, 3));
   // Stay inside the raised cap so rounded edges and seams remain uncovered.
   const occluderCenter = facePoint(face, tile.center, -0.026).sub(home);
   geo.userData.occluder = tile.outline.map((_, i) =>
@@ -157,12 +149,12 @@ export function capGeometry(def: Definition, tile: TileDefinition) {
   geo.userData.occluderNormal = face.normal;
   return geo;
 }
-export function shellGeometry(def: Definition, pieceIndex: number) {
+function shellGeometry(def: Definition, pieceIndex: number, tiles: TileDefinition[]) {
   const piece = def.pieces[pieceIndex],
     home = v(piece.home),
     points: T.Vector3[] = [],
     normals: T.Vector3[] = [];
-  for (const tile of def.tiles.filter((t) => t.piece === pieceIndex)) {
+  for (const tile of tiles) {
     const face = def.faces.find((f) => f.id === tile.face)!,
       origin = facePoint(face, tile.center),
       right = v(face.right),
@@ -401,6 +393,8 @@ export function buildPuzzle(def: Definition, anisotropy: number) {
     materials = new Set<T.Material>(),
     geometries = new Set<T.BufferGeometry>();
   const honeycomb = honeycombTexture(anisotropy);
+  const tilesByPiece = def.pieces.map((): TileDefinition[] => []);
+  for (const tile of def.tiles) tilesByPiece[tile.piece].push(tile);
   const body = new T.MeshStandardMaterial({
     color: '#ffffff',
     map: honeycomb,
@@ -496,9 +490,10 @@ export function buildPuzzle(def: Definition, anisotropy: number) {
         }
       });
     };
-    const shell = new T.Mesh(shared(shellGeometry(def, index)), body);
+    const tiles = tilesByPiece[index];
+    const shell = new T.Mesh(shared(shellGeometry(def, index, tiles)), body);
     part(shell, new T.Vector3(), radial, 0.07);
-    for (const tile of def.tiles.filter((t) => t.piece === index)) {
+    for (const tile of tiles) {
       const face = def.faces.find((f) => f.id === tile.face)!,
         normal = v(face.normal);
       let material = capMaterials.get(face.id);

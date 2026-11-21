@@ -25,6 +25,31 @@ function orient(normal: T.Vector3) {
     normal.clone().normalize(),
   );
 }
+function createCenterGeometries() {
+  const springPath = Array.from({ length: 129 }, (_, i) => {
+    const t = i / 128;
+    const angle = t * Math.PI * 14;
+    return new T.Vector3(0.155 * Math.cos(angle), t * 0.4 - 0.2, 0.155 * Math.sin(angle));
+  });
+  return {
+    carriage: new T.LatheGeometry([
+      new T.Vector2(0.175, -0.13), new T.Vector2(0.26, -0.13),
+      new T.Vector2(0.34, 0.13), new T.Vector2(0.175, 0.13), new T.Vector2(0.175, -0.13),
+    ], 40),
+    stem: new T.LatheGeometry([
+      new T.Vector2(0.09, -0.325), new T.Vector2(0.13, -0.325),
+      new T.Vector2(0.105, 0.325), new T.Vector2(0.09, 0.325), new T.Vector2(0.09, -0.325),
+    ], 32),
+    spring: new T.TubeGeometry(new T.CatmullRomCurve3(springPath), 128, 0.018, 6, false),
+    washer: new T.LatheGeometry([
+      new T.Vector2(0.13, -0.015), new T.Vector2(0.205, -0.015),
+      new T.Vector2(0.205, 0.015), new T.Vector2(0.13, 0.015), new T.Vector2(0.13, -0.015),
+    ], 32),
+    disk: new T.CylinderGeometry(0.27, 0.27, 0.07, 40),
+    ridge: new T.BoxGeometry(0.04, 0.09, 0.035),
+    screw: new T.CylinderGeometry(0.067, 0.067, 0.075, 6),
+  };
+}
 export function createCubeModel(pieces: Piece[], anisotropy: number) {
   const modelRoot = new T.Group();
   const grain = createPlasticGrain(anisotropy);
@@ -70,15 +95,15 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
   const hub = new T.Mesh(new T.IcosahedronGeometry(0.38, 2), plastic);
   core.add(hub);
   const axisGeometry = new T.CylinderGeometry(0.064, 0.064, 1.16, 24);
+  const collarGeometry = new T.TorusGeometry(0.125, 0.045, 8, 32);
+  const socketGeometry = new T.CylinderGeometry(0.1, 0.12, 0.1, 20);
+  const magnetGeometry = new T.CylinderGeometry(0.074, 0.074, 0.06, 20);
   Object.values(FACE).forEach((f) => {
     const axis = new T.Mesh(axisGeometry, darkMetal);
     axis.position.copy(v3(f.n).multiplyScalar(0.64));
     axis.quaternion.copy(orient(v3(f.n)));
     core.add(axis);
-    const collar = new T.Mesh(
-      new T.TorusGeometry(0.125, 0.045, 8, 32),
-      accentMaterial,
-    );
+    const collar = new T.Mesh(collarGeometry, accentMaterial);
     collar.position.copy(v3(f.n).multiplyScalar(0.3));
     collar.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), v3(f.n));
     core.add(collar);
@@ -87,14 +112,8 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
     for (const y of [-1, 1])
       for (const z of [-1, 1]) {
         const direction = new T.Vector3(x, y, z).normalize(),
-          socket = new T.Mesh(
-            new T.CylinderGeometry(0.1, 0.12, 0.1, 20),
-            plastic,
-          ),
-          magnet = new T.Mesh(
-            new T.CylinderGeometry(0.074, 0.074, 0.06, 20),
-            magnetMaterial,
-          );
+          socket = new T.Mesh(socketGeometry, plastic),
+          magnet = new T.Mesh(magnetGeometry, magnetMaterial);
         socket.position.copy(direction.clone().multiplyScalar(0.37));
         socket.quaternion.copy(orient(direction));
         core.add(socket);
@@ -126,6 +145,8 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
     socket: sleeveMaterial,
   });
   const clipGeo = new RoundedBoxGeometry(0.065, 0.055, 0.14, 2, 0.012);
+  const centerHousing = createCenterHousing(chassisMaterial, plastic);
+  const centerGeometry = createCenterGeometries();
   for (const p of pieces) {
     const root = new T.Group(),
       parts: ComponentPart[] = [];
@@ -166,78 +187,22 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
     if (p.kind !== 'center') {
       buildMechanics(p, part);
     } else {
-      part(
-        createCenterHousing(p, chassisMaterial, plastic),
-        new T.Vector3(),
-        radial,
-        0.45,
-      );
-      const carriage = new T.Mesh(
-        new T.LatheGeometry(
-          [
-            new T.Vector2(0.175, -0.13),
-            new T.Vector2(0.26, -0.13),
-            new T.Vector2(0.34, 0.13),
-            new T.Vector2(0.175, 0.13),
-            new T.Vector2(0.175, -0.13),
-          ],
-          40,
-        ),
-        plastic,
-      );
+      const housing = centerHousing.clone();
+      const face = FACE[p.stickers[0].face];
+      housing.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(v3(face.r), v3(face.u), radial));
+      part(housing, new T.Vector3(), radial, 0.45);
+      const carriage = new T.Mesh(centerGeometry.carriage, plastic);
       carriage.userData.primary = true;
       carriage.quaternion.copy(orient(radial));
       part(carriage, radial.clone().multiplyScalar(-0.13), radial, 0.12);
-      const stem = new T.Mesh(
-        new T.LatheGeometry(
-          [
-            new T.Vector2(0.09, -0.325),
-            new T.Vector2(0.13, -0.325),
-            new T.Vector2(0.105, 0.325),
-            new T.Vector2(0.09, 0.325),
-            new T.Vector2(0.09, -0.325),
-          ],
-          32,
-        ),
-        railMaterial,
-      );
+      const stem = new T.Mesh(centerGeometry.stem, railMaterial);
       stem.quaternion.copy(orient(radial));
       part(stem, radial.clone().multiplyScalar(-0.43), radial, -0.19);
-      const springPoints = Array.from(
-        { length: 129 },
-        (_, i) =>
-          new T.Vector3(
-            0.155 * Math.cos((i / 128) * Math.PI * 14),
-            (i / 128) * 0.4 - 0.2,
-            0.155 * Math.sin((i / 128) * Math.PI * 14),
-          ),
-      );
-      const spring = new T.Mesh(
-        new T.TubeGeometry(
-          new T.CatmullRomCurve3(springPoints),
-          128,
-          0.018,
-          6,
-          false,
-        ),
-        magnetMaterial,
-      );
+      const spring = new T.Mesh(centerGeometry.spring, magnetMaterial);
       spring.quaternion.copy(orient(radial));
       part(spring, radial.clone().multiplyScalar(-0.27), radial, 0.13);
       for (const offset of [-0.485, -0.055]) {
-        const washer = new T.Mesh(
-          new T.LatheGeometry(
-            [
-              new T.Vector2(0.13, -0.015),
-              new T.Vector2(0.205, -0.015),
-              new T.Vector2(0.205, 0.015),
-              new T.Vector2(0.13, 0.015),
-              new T.Vector2(0.13, -0.015),
-            ],
-            32,
-          ),
-          darkMetal,
-        );
+        const washer = new T.Mesh(centerGeometry.washer, darkMetal);
         washer.quaternion.copy(orient(radial));
         part(
           washer,
@@ -247,13 +212,10 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
         );
       }
       const dial = new T.Group();
-      const disk = new T.Mesh(
-        new T.CylinderGeometry(0.27, 0.27, 0.07, 40),
-        accentMaterial,
-      );
+      const disk = new T.Mesh(centerGeometry.disk, accentMaterial);
       dial.add(disk);
       for (let i = 0; i < 12; i++) {
-        const ridge = new T.Mesh(new T.BoxGeometry(0.04, 0.09, 0.035), plastic);
+        const ridge = new T.Mesh(centerGeometry.ridge, plastic);
         ridge.position.set(
           Math.cos((i * Math.PI) / 6) * 0.26,
           0,
@@ -264,10 +226,7 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
       }
       dial.quaternion.copy(orient(radial));
       part(dial, radial.clone().multiplyScalar(0.13), radial, 0.43);
-      const screw = new T.Mesh(
-        new T.CylinderGeometry(0.067, 0.067, 0.075, 6),
-        magnetMaterial,
-      );
+      const screw = new T.Mesh(centerGeometry.screw, magnetMaterial);
       screw.quaternion.copy(orient(radial));
       part(screw, radial.clone().multiplyScalar(0.22), radial, 0.62);
     }

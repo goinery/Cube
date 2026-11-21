@@ -4,6 +4,7 @@ interface ClipVertex {
   position: T.Vector3;
   normal: T.Vector3;
   uv: T.Vector2;
+  outputIndex: number;
 }
 
 // Trim mouldings in their assembled coordinate system. A triangular seat moved
@@ -22,11 +23,13 @@ export function clipGeometry(
     inverseNormal = new T.Matrix3().getNormalMatrix(inverse);
   const vertices: number[] = [],
     normalValues: number[] = [],
-    uvValues: number[] = [];
+    uvValues: number[] = [],
+    indices: number[] = [];
   const geometry = new T.BufferGeometry();
+  const sourceVertices: ClipVertex[] = [];
   const read = (index: number): ClipVertex => {
     const i = source.index ? source.index.getX(index) : index;
-    return {
+    return sourceVertices[i] ??= {
       position: new T.Vector3()
         .fromBufferAttribute(positions, i)
         .applyMatrix4(transform),
@@ -34,14 +37,27 @@ export function clipGeometry(
         .fromBufferAttribute(normals, i)
         .applyNormalMatrix(normalMatrix),
       uv: uvs ? new T.Vector2(uvs.getX(i), uvs.getY(i)) : new T.Vector2(),
+      outputIndex: -1,
     };
+  };
+  const point = new T.Vector3();
+  const emit = (vertex: ClipVertex) => {
+    if (vertex.outputIndex < 0) {
+      vertex.outputIndex = vertices.length / 3;
+      point.copy(vertex.position).applyMatrix4(inverse);
+      vertices.push(point.x, point.y, point.z);
+      point.copy(vertex.normal).applyNormalMatrix(inverseNormal);
+      normalValues.push(point.x, point.y, point.z);
+      uvValues.push(vertex.uv.x, vertex.uv.y);
+    }
+    indices.push(vertex.outputIndex);
   };
   const count = source.index?.count ?? positions.count;
   const groups = source.groups.length
     ? source.groups
     : [{ start: 0, count, materialIndex: 0 }];
   for (const group of groups) {
-    const start = vertices.length / 3;
+    const start = indices.length;
     for (
       let i = group.start;
       i < Math.min(count, group.start + group.count);
@@ -49,6 +65,7 @@ export function clipGeometry(
     ) {
       let polygon = [read(i), read(i + 1), read(i + 2)];
       for (const plane of planes) {
+        if (polygon.every((vertex) => plane.distanceToPoint(vertex.position) <= 0)) continue;
         const next: ClipVertex[] = [];
         for (let j = 0; j < polygon.length; j++) {
           const a = polygon[j],
@@ -62,6 +79,7 @@ export function clipGeometry(
               position: a.position.clone().lerp(b.position, t),
               normal: a.normal.clone().lerp(b.normal, t).normalize(),
               uv: a.uv.clone().lerp(b.uv, t),
+              outputIndex: -1,
             });
           }
         }
@@ -69,19 +87,14 @@ export function clipGeometry(
         if (polygon.length < 3) break;
       }
       for (let j = 1; j + 1 < polygon.length; j++) {
-        for (const vertex of [polygon[0], polygon[j], polygon[j + 1]]) {
-          vertices.push(
-            ...vertex.position.clone().applyMatrix4(inverse).toArray(),
-          );
-          normalValues.push(
-            ...vertex.normal.clone().applyNormalMatrix(inverseNormal).toArray(),
-          );
-          uvValues.push(...vertex.uv.toArray());
-        }
+        emit(polygon[0]);
+        emit(polygon[j]);
+        emit(polygon[j + 1]);
       }
     }
-    geometry.addGroup(start, vertices.length / 3 - start, group.materialIndex);
+    geometry.addGroup(start, indices.length - start, group.materialIndex);
   }
+  geometry.setIndex(indices);
   geometry.setAttribute('position', new T.Float32BufferAttribute(vertices, 3));
   geometry.setAttribute(
     'normal',

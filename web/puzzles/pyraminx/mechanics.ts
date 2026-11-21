@@ -48,14 +48,26 @@ interface HullPlane {
 export const CENTER_SHELL_RADIUS = 0.7;
 const SHELL_THICKNESS = 0.035;
 
-function clipPolygon(points: T.Vector3[], plane: T.Plane) {
+const distances: number[] = [];
+const emptyPolygon: T.Vector3[] = [];
+function clipPolygon(points: T.Vector3[], plane: T.Plane, outside = false, cut?: T.Vector3[]) {
+  let inside = 0;
+  for (let i = 0; i < points.length; i++) {
+    const distance = plane.distanceToPoint(points[i]);
+    distances[i] = outside ? -distance : distance;
+    if (distances[i] <= 1e-9) inside++;
+  }
+  if (inside === points.length) return points;
+  if (inside === 0) return emptyPolygon;
   const clipped: T.Vector3[] = [];
   for (let i = 0; i < points.length; i++) {
-    const a = points[i], b = points[(i + 1) % points.length],
-      da = plane.distanceToPoint(a), db = plane.distanceToPoint(b);
+    const next = (i + 1) % points.length;
+    const a = points[i], da = distances[i], db = distances[next];
     if (da <= 1e-9) clipped.push(a);
-    if ((da <= 1e-9) !== (db <= 1e-9))
-      clipped.push(a.clone().lerp(b, da / (da - db)));
+    if ((da <= 1e-9) === (db <= 1e-9)) continue;
+    const vertex = a.clone().lerp(points[next], da / (da - db));
+    clipped.push(vertex);
+    if (cut && !cut.some((p) => p.distanceToSquared(vertex) < 1e-16)) cut.push(vertex);
   }
   return clipped;
 }
@@ -83,7 +95,7 @@ function sphericalFloor(faces: HullFace[], boundaries: HullPlane[], home: T.Vect
     let remaining = face.points;
     for (const plane of planes) {
       if (remaining.length < 3) break;
-      const outside = clipPolygon(remaining, plane.clone().negate());
+      const outside = clipPolygon(remaining, plane, true);
       if (outside.length >= 3) result.push({ ...face, points: outside });
       remaining = clipPolygon(remaining, plane);
     }
@@ -108,23 +120,9 @@ function clipHull(source: HullFace[], boundaries: HullPlane[]) {
     const next: HullFace[] = [],
       cut: T.Vector3[] = [];
     for (const face of faces) {
-      const points: T.Vector3[] = [];
-      for (let i = 0; i < face.points.length; i++) {
-        const a = face.points[i],
-          b = face.points[(i + 1) % face.points.length],
-          da = plane.distanceToPoint(a),
-          db = plane.distanceToPoint(b),
-          insideA = da <= 1e-9,
-          insideB = db <= 1e-9;
-        if (insideA) points.push(a);
-        if (insideA !== insideB) {
-          const point = a.clone().lerp(b, da / (da - db));
-          points.push(point);
-          if (!cut.some((p) => p.distanceToSquared(point) < 1e-16))
-            cut.push(point);
-        }
-      }
-      if (points.length >= 3) next.push({ ...face, points });
+      const points = clipPolygon(face.points, plane, false, cut);
+      if (points.length >= 3)
+        next.push(points === face.points ? face : { ...face, points });
     }
     if (cut.length >= 3) {
       const center = cut

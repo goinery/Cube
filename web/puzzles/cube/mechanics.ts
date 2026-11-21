@@ -3,7 +3,7 @@ import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { smoothBevels,tileOutline } from './geometry';
-import { FACE,type Piece } from './model';
+import type { Piece } from './model';
 import { clipGeometry } from '@/lib/rendering/clip-geometry';
 type AddPart = (
   object: T.Object3D,
@@ -206,7 +206,6 @@ function edgeHousing(piece: Piece, materials: Materials) {
   return mesh;
 }
 export function createCenterHousing(
-  piece: Piece,
   body: T.Material,
   plastic: T.Material,
 ) {
@@ -248,14 +247,6 @@ export function createCenterHousing(
   backing.position.z = 0.377;
   backing.name = tx('legacy.m431');
   housing.add(backing);
-  const face = FACE[piece.stickers[0].face];
-  housing.quaternion.setFromRotationMatrix(
-    new T.Matrix4().makeBasis(
-      new T.Vector3(...face.r),
-      new T.Vector3(...face.u),
-      new T.Vector3(...face.n),
-    ),
-  );
   return housing;
 }
 function triangle() {
@@ -346,6 +337,7 @@ export function createMechanics(materials: Materials) {
   const triangleWeb = extrude(webShape, 0.036, 0.008);
   triangleShape.holes.push(scaledHole(triangle(), 0.72));
   const triangleRim = extrude(triangleShape, 0.065, 0.014);
+  const bossGeometry = tube(0.105, 0.066, 0.065);
   const wingGeo = extrude(wing(), 0.07, 0.016);
   const saddle = extrude(wing(), 0.042, 0.012);
   const spindle = tube(0.13, 0.06, 0.21);
@@ -419,7 +411,7 @@ export function createMechanics(materials: Materials) {
       const web = new T.Mesh(triangleWeb, materials.guide);
       web.position.z = -0.035;
       foot.add(web, new T.Mesh(triangleRim, materials.guide));
-      const boss = new T.Mesh(tube(0.105, 0.066, 0.065), materials.guide);
+      const boss = new T.Mesh(bossGeometry, materials.guide);
       boss.position.z = 0.004;
       foot.add(boss);
       const u = new T.Vector3(piece.home[0], -piece.home[1], 0).normalize();

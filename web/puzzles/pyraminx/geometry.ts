@@ -8,7 +8,8 @@ import { PIECES,ROTATIONS,TILES,VERTICES,type Tile } from './model';
 import type { State } from './store';
 
 export const vertices = VERTICES.map((v) => new T.Vector3(...v));
-export const normals = vertices.map((v) => v.clone().normalize().negate());
+export const turnAxes = vertices.map((v) => v.clone().normalize());
+export const normals = turnAxes.map((axis) => axis.clone().negate());
 function basis(a: T.Vector3, b: T.Vector3) {
   const y = a.clone().normalize(),
     x = b.clone().addScaledVector(y, -b.dot(y)).normalize(),
@@ -146,6 +147,7 @@ function capGeometry(tile: Tile) {
   }
   g.computeBoundingBox();
   g.computeBoundingSphere();
+  g.userData.mapRing = { start: 5 * n, count: n };
   g.userData.occluder = outline.map((_, i) => [
     positions[(2 * n + i) * 3] * 0.995,
     positions[(2 * n + i) * 3 + 1] * 0.995,
@@ -429,8 +431,8 @@ export function createModel(anisotropy: number) {
     if (object instanceof T.Mesh) {
       object.updateMatrix();
       object.matrixAutoUpdate = false;
-      object.geometry.computeBoundingBox();
-      object.geometry.computeBoundingSphere();
+      if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+      if (!object.geometry.boundingSphere) object.geometry.computeBoundingSphere();
     }
   });
   let previousLayout: State['settings'] | null = null;

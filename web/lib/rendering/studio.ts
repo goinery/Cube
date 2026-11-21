@@ -15,7 +15,7 @@ Scene,
 Vector3,
 } from 'three';
 
-export function createChassisRelief(anisotropy: number) {
+function drawChassisRelief() {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 512;
@@ -40,7 +40,12 @@ export function createChassisRelief(anisotropy: number) {
       }
       ctx.stroke();
     }
-  const texture = new CanvasTexture(canvas);
+  return canvas;
+}
+
+let reliefImage: HTMLCanvasElement | undefined;
+export function createChassisRelief(anisotropy: number) {
+  const texture = new CanvasTexture(reliefImage ??= drawChassisRelief());
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.anisotropy = Math.min(anisotropy, 8);
   return texture;
@@ -99,9 +104,9 @@ export class StudioEnvironment extends Scene {
   }
 }
 
-export function createPlasticGrain(anisotropy: number) {
-  const size = 128,
-    noise = new Float32Array(size * size);
+const grainSize = 128;
+function generateGrain(size: number) {
+  const noise = new Float32Array(size * size);
   let seed = 0x41584953;
   for (let i = 0; i < noise.length; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -125,7 +130,12 @@ export function createPlasticGrain(anisotropy: number) {
       data[index + 2] = data[index];
       data[index + 3] = 255;
     }
-  const texture = new DataTexture(data, size, size, RGBAFormat);
+  return data;
+}
+
+let grainData: Uint8Array<ArrayBuffer> | undefined;
+export function createPlasticGrain(anisotropy: number) {
+  const texture = new DataTexture(grainData ??= generateGrain(grainSize), grainSize, grainSize, RGBAFormat);
   texture.name = 'AXIS satin plastic microtexture';
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.repeat.set(3, 3);
