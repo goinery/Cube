@@ -151,7 +151,7 @@ export function solveFiveSkeleton(def: Definition, initial: PuzzleState) {
       return initial.rotations[index];
     }),
   };
-  const result = solveFourColor(four, projection);
+  const result = solveFourColor(four, projection, true);
   let state = apply(def, initial, result);
   const alignment = alignCenters(def, state);
   result.push(...alignment);

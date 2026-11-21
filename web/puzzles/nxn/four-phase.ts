@@ -1,11 +1,11 @@
 import { generatorPermutations,reduce444 } from '@/lib/vendor/tpr444/solver';
 import { apply,solved,rotatePoint } from '../engine/model';
-import { solved as cubeSolved,type Basis,type Vec } from '../cube/model';
+import { solved as cubeSolved,uprightMoves,type Basis,type Vec } from '../cube/model';
 import { solveState } from '../cube/solver-core';
 import type { Definition,PuzzleState } from '../engine/types';
 const near=(a:number[],b:number[])=>a.every((v,i)=>Math.abs(v-b[i])<1e-5);
 let maps:Record<string,{pieces:number[];mapping:number[]}>|null=null;
-export function solveFourColor(def:Definition,state:PuzzleState) {
+export function solveFourColor(def:Definition,state:PuzzleState, upright = false) {
   const generators=generatorPermutations() as {token:string;corner:number[];wing:number[];center:number[]}[];
   if(!maps){
     maps={};
@@ -46,5 +46,9 @@ export function solveFourColor(def:Definition,state:PuzzleState) {
     return {...piece,pos:rotatePoint(def,r,piece.home).map(Math.round) as Vec,
       basis:([[1,0,0],[0,1,0],[0,0,1]] as Vec[]).map(v=>rotatePoint(def,r,v).map(Math.round)) as Basis};
   });
-  return [...reduction,...solveState(projection,'standard',false).moves];
+  const colorMoves = solveState(projection, 'standard', false).moves;
+  // A reduced cube can already have six uniform faces in a rotated frame.
+  // Later edge/center orbits use home slots in the canonical frame.
+  if (upright && !colorMoves.length) colorMoves.push(...uprightMoves(projection));
+  return [...reduction, ...colorMoves];
 }

@@ -44,7 +44,7 @@ export async function solveReduction(
     state = apply(def, state, sequence);
   };
   progress({ key: 'solver.reducing' });
-  if (def.order === 4) add(solveFourColor(def, state));
+  if (def.order === 4) add(solveFourColor(def, state, pictures));
   else add(solveFiveSkeleton(def, state));
   if (pictures && def.order === 5)
     add(solveState(reducedThree(def, state), 'standard', true).moves);
