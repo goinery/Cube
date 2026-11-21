@@ -24,6 +24,7 @@ import {
 applyPhoto,
 bounds,
 defaultAppearance,
+removeTileArt,
 separatePhoto,
 defaultTransform,
 importImage,
@@ -269,27 +270,12 @@ export default function CustomizePanel({ session }: { session: Session }) {
     }
   }
   function patchSelected(patch: Partial<typeof first>) {
-    const appearance = structuredClone(s.appearance);
-    for (const id of s.selected) Object.assign(appearance.tiles[id], patch);
-    session.setAppearance(appearance);
+    const tiles = { ...s.appearance.tiles };
+    for (const id of s.selected) tiles[id] = { ...tiles[id], ...patch };
+    session.setAppearance({ ...s.appearance, tiles });
   }
   function remove(reset = false) {
-    const appearance = structuredClone(s.appearance);
-    for (const id of s.selected) {
-      const tile = session.def.tiles.find((tile) => tile.id === id)!;
-      delete appearance.tiles[id].photo;
-      if (reset) {
-        appearance.tiles[id].color = session.def.faces.find(
-          (f) => f.id === tile.face,
-        )!.color;
-        appearance.tiles[id].rotation = 0;
-      }
-    }
-    for (const [id, p] of Object.entries(appearance.photos)) {
-      p.members = p.members.filter((id) => !s.selected.includes(id));
-      if (!p.members.length) delete appearance.photos[id];
-    }
-    session.setAppearance(appearance);
+    session.setAppearance(removeTileArt(session.def, s.appearance, s.selected, reset));
   }
   function addText() {
     if (!text.trim() || !s.selected.length) return;
@@ -363,7 +349,6 @@ export default function CustomizePanel({ session }: { session: Session }) {
           {t('art.invert')}
         </button>
       </div>
-      <></>
       <input
         type="file"
         hidden
@@ -472,16 +457,16 @@ export default function CustomizePanel({ session }: { session: Session }) {
             ),
           }))}
           onSelect={({ colors }) => {
-            const appearance = structuredClone(s.appearance);
+            const tiles = { ...s.appearance.tiles };
             const ctx = document.createElement('canvas').getContext('2d')!;
             session.def.faces.forEach((face) => {
               ctx.fillStyle = colors[face.id];
               const hex = ctx.fillStyle;
-              session.def.tiles
-                .filter((tile) => tile.face === face.id)
-                .forEach((tile) => (appearance.tiles[tile.id].color = hex));
+              for (const tile of session.def.tiles)
+                if (tile.face === face.id && tiles[tile.id].color !== hex)
+                  tiles[tile.id] = { ...tiles[tile.id], color: hex };
             });
-            session.setAppearance(appearance);
+            session.setAppearance({ ...s.appearance, tiles });
           }}
         />
       </section>

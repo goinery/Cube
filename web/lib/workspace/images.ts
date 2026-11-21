@@ -14,7 +14,18 @@ export async function importImage(file: File): Promise<string> {
     const context = canvas.getContext('2d');
     if (!context) throw new Error(tx('art.failed'));
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/webp', 0.92);
+    return new Promise<string>((resolve, reject) => {
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          reject(new Error(tx('art.failed')));
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = () => reject(new Error(tx('art.failed')));
+        reader.readAsDataURL(blob);
+      }, 'image/webp', 0.92);
+    });
   } finally { URL.revokeObjectURL(url); }
 }
 export interface ImageTransform { scale: number; x: number; y: number; rotation: number }

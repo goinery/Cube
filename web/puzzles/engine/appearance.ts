@@ -26,6 +26,20 @@ export interface Appearance {
   tiles: Record<string, TileArt>;
   photos: Record<string, Photo>;
 }
+export function faceArtChanged(
+  tiles: TileDefinition[],
+  before: Appearance | undefined,
+  after: Appearance,
+) {
+  if (!before) return true;
+  return tiles.some(({ id }) => {
+    const previous = before.tiles[id], next = after.tiles[id];
+    if (previous.color !== next.color || previous.photo !== next.photo) return true;
+    return next.photo && (
+      previous.rotation !== next.rotation || before.photos[next.photo] !== after.photos[next.photo]
+    );
+  });
+}
 export const defaultTransform = (): ImageTransform => ({
   scale: 1,
   rotation: 0,
@@ -66,14 +80,14 @@ export function imageFor(source: string) {
   return cache.get(source)!;
 }
 export function bounds(points: V2[]) {
-  const xs = points.map((p) => p[0]),
-    ys = points.map((p) => p[1]);
-  return {
-    x: Math.min(...xs),
-    y: Math.min(...ys),
-    w: Math.max(...xs) - Math.min(...xs),
-    h: Math.max(...ys) - Math.min(...ys),
-  };
+  let x = Infinity, y = Infinity, right = -Infinity, top = -Infinity;
+  for (const [px, py] of points) {
+    x = Math.min(x, px);
+    y = Math.min(y, py);
+    right = Math.max(right, px);
+    top = Math.max(top, py);
+  }
+  return { x, y, w: right - x, h: top - y };
 }
 export function path(ctx: CanvasRenderingContext2D, points: V2[]) {
   ctx.beginPath();
@@ -121,11 +135,11 @@ export async function paintFace(
   const face = def.faces.find((f) => f.id === faceId)!,
     rect = bounds(face.outline),
     tiles = def.tiles.filter((t) => t.face === faceId);
-  const images = new Map<string, HTMLImageElement>();
+  const images = new Map<string, { image: HTMLImageElement; frame: ReturnType<typeof bounds> }>();
   await Promise.all(
     Object.values(appearance.photos)
       .filter((p) => p.face === faceId)
-      .map(async (p) => images.set(p.id, await imageFor(p.image))),
+      .map(async (p) => images.set(p.id, { image: await imageFor(p.image), frame: photoBounds(def, p) })),
   );
   canvas.width = resolution;
   canvas.height = Math.round((resolution * rect.h) / rect.w);
@@ -150,11 +164,12 @@ export async function paintFace(
     ctx.fillStyle = art.color;
     ctx.fill();
     const photo = art.photo ? appearance.photos[art.photo] : undefined;
-    if (photo && images.has(photo.id)) {
+    const source = photo && images.get(photo.id);
+    if (photo && source) {
       ctx.translate(...tile.center);
       ctx.rotate((-art.rotation * Math.PI) / 180);
       ctx.translate(-tile.center[0], -tile.center[1]);
-      drawPhoto(ctx, images.get(photo.id)!, photo, photoBounds(def, photo));
+      drawPhoto(ctx, source.image, photo, source.frame);
     }
     ctx.restore();
     if (selected.includes(tile.id)) {
@@ -183,29 +198,55 @@ export function separatePhoto(
   appearance: Appearance,
   id: string,
 ) {
-  const next = structuredClone(appearance),
-    photo = next.photos[id];
-  if (!photo) return next;
+  const photo = appearance.photos[id];
+  if (!photo) return appearance;
+  const tiles = { ...appearance.tiles }, photos = { ...appearance.photos };
   const frame = photoBounds(def, photo);
-  delete next.photos[id];
+  delete photos[id];
   for (const member of photo.members) {
     const key = crypto.randomUUID();
-    next.photos[key] = { ...photo, id: key, members: [member], frame };
-    next.tiles[member].photo = key;
+    photos[key] = { ...photo, id: key, members: [member], frame };
+    tiles[member] = { ...tiles[member], photo: key };
   }
-  return next;
+  return { tiles, photos };
+}
+function detachPhotos(appearance: Appearance, ids: readonly string[]) {
+  const photos = { ...appearance.photos };
+  const selected = new Set(ids);
+  const affected = new Set(ids.map((id) => appearance.tiles[id].photo));
+  for (const id of affected) {
+    if (!id) continue;
+    const photo = photos[id];
+    const members = photo.members.filter((member) => !selected.has(member));
+    if (members.length) photos[id] = { ...photo, members };
+    else delete photos[id];
+  }
+  return photos;
+}
+export function removeTileArt(
+  def: Definition,
+  appearance: Appearance,
+  ids: string[],
+  reset: boolean,
+): Appearance {
+  const tiles = { ...appearance.tiles };
+  const selected = new Set(ids);
+  for (const { id, face } of def.tiles) {
+    if (!selected.has(id)) continue;
+    if (reset) {
+      tiles[id] = { color: def.faces.find((f) => f.id === face)!.color, rotation: 0 };
+    } else {
+      tiles[id] = { ...tiles[id] };
+      delete tiles[id].photo;
+    }
+  }
+  return { tiles, photos: detachPhotos(appearance, ids) };
 }
 export function applyPhoto(appearance: Appearance, photo: Photo): Appearance {
-  const next = structuredClone(appearance);
-  for (const old of Object.values(next.photos)) {
-    if (old.id === photo.id) continue;
-    old.members = old.members.filter((id) => !photo.members.includes(id));
-    if (!old.members.length) delete next.photos[old.id];
-  }
-  next.photos[photo.id] = photo;
-  for (const id of photo.members)
-    next.tiles[id] = { ...next.tiles[id], photo: photo.id };
-  return next;
+  const tiles = { ...appearance.tiles }, photos = detachPhotos(appearance, photo.members);
+  photos[photo.id] = photo;
+  for (const id of photo.members) tiles[id] = { ...tiles[id], photo: photo.id };
+  return { tiles, photos };
 }
 export { importImage } from '@/lib/workspace/images';
 export function hitTile(

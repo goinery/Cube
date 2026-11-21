@@ -31,6 +31,8 @@ export interface Appearance {
   stickers: Record<string, StickerArt>;
   groups: Record<string, ImageGroup>;
 }
+export const needsStickerTexture = (id: string, art: StickerArt) =>
+  Boolean(art.group || art.image || (id === 'U4' && art.color === COLORS.U));
 export const defaultTransform = (): ArtTransform => ({
   fit: 'fill',
   scale: 1,
@@ -211,16 +213,21 @@ export function removeFromGroups(
   appearance: Appearance,
   ids: string[],
 ): Appearance {
-  const a = structuredClone(appearance);
+  const stickers = { ...appearance.stickers };
+  const groups = { ...appearance.groups };
+  const removed = new Set(ids);
   for (const id of ids) {
-    delete a.stickers[id].group;
-    delete a.stickers[id].image;
+    const sticker = { ...stickers[id] };
+    delete sticker.group;
+    delete sticker.image;
+    stickers[id] = sticker;
   }
-  for (const [id, g] of Object.entries(a.groups)) {
-    g.members = g.members.filter((x) => !ids.includes(x));
-    if (!g.members.length) delete a.groups[id];
+  for (const [id, group] of Object.entries(groups)) {
+    const members = group.members.filter((member) => !removed.has(member));
+    if (!members.length) delete groups[id];
+    else if (members.length !== group.members.length) groups[id] = { ...group, members };
   }
-  return a;
+  return { stickers, groups };
 }
 export const faceIds = (face: Face) =>
   Array.from({ length: 9 }, (_, i) => face + i);
@@ -230,7 +237,7 @@ export function applyImageGroup(
   resetRotation = true,
 ): Appearance {
   const next = removeFromGroups(appearance, group.members);
-  next.groups[group.id] = structuredClone(group);
+  next.groups[group.id] = { ...group, members: [...group.members], bounds: group.bounds && { ...group.bounds } };
   for (const id of group.members) {
     next.stickers[id].group = group.id;
     if (resetRotation) next.stickers[id].rotation = 0;

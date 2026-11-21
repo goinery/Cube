@@ -26,6 +26,7 @@ loadImage,
 drawGroup,
 applyImageGroup,
 type ImageGroup,
+type StickerArt,
 } from '@/puzzles/cube/appearance';
 import {
 useCube,
@@ -51,7 +52,6 @@ export default memo(function CustomizePanel() {
   const s = useCube(
       'selected',
       'appearance',
-      'artVersion',
       'editFace',
       'busy',
       'solving',
@@ -101,12 +101,13 @@ export default memo(function CustomizePanel() {
     return () => {
       active = false;
     };
-  }, [group, s.artVersion]);
+  }, [group]);
   function updateGroup(update: Partial<ImageGroup>) {
     if (!group) return;
-    const a = structuredClone(s.appearance);
-    a.groups[group.id] = { ...group, ...update };
-    setAppearance(a);
+    setAppearance({
+      ...s.appearance,
+      groups: { ...s.appearance.groups, [group.id]: { ...group, ...update } },
+    });
   }
   function chooseFace(face: Face) {
     patch({ editFace: face, selected: faceIds(face) });
@@ -169,7 +170,7 @@ export default memo(function CustomizePanel() {
     if (!group) return;
     setLoading(true);
     try {
-      const a = structuredClone(s.appearance);
+      const a = { stickers: { ...s.appearance.stickers }, groups: { ...s.appearance.groups } };
       for (const id of group.members) {
         const c = document.createElement('canvas');
         await paintSticker(c, id, s.appearance, 400);
@@ -194,11 +195,11 @@ export default memo(function CustomizePanel() {
       setLoading(false);
     }
   }
-  function applyColor(color: string) {
+  function updateSelection(update: Partial<StickerArt>) {
     if (!s.selected.length) return;
-    const a = structuredClone(s.appearance);
-    for (const id of s.selected) a.stickers[id].color = color;
-    setAppearance(a);
+    const stickers = { ...s.appearance.stickers };
+    for (const id of s.selected) stickers[id] = { ...stickers[id], ...update };
+    setAppearance({ ...s.appearance, stickers });
   }
   function addText() {
     if (!s.selected.length) {
@@ -304,7 +305,7 @@ export default memo(function CustomizePanel() {
             type="color"
             value={firstArt?.color || COLORS[s.editFace]}
             disabled={!s.selected.length}
-            onChange={(e) => applyColor(e.target.value)}
+            onChange={(e) => updateSelection({ color: e.target.value })}
           />
           <code>{firstArt?.color || '—'}</code>
         </label>
@@ -375,18 +376,14 @@ export default memo(function CustomizePanel() {
         <button
           className="wide-button"
           onClick={() => {
-            const a = structuredClone(s.appearance),
-              gid = crypto.randomUUID();
-            a.groups[gid] = {
-              id: gid,
+            const group: ImageGroup = {
+              id: crypto.randomUUID(),
               members: [first],
               image: firstArt.image!,
               bounds: groupBounds([first]),
               ...defaultTransform(),
             };
-            a.stickers[first].group = gid;
-            delete a.stickers[first].image;
-            setAppearance(a);
+            setAppearance(applyImageGroup(s.appearance, group, false));
           }}
         >
           {tx('legacy.m179')}
@@ -403,11 +400,7 @@ export default memo(function CustomizePanel() {
             step={90}
             digits={0}
             unit="°"
-            onChange={(rotation) => {
-              const a = structuredClone(s.appearance);
-              for (const id of s.selected) a.stickers[id].rotation = rotation;
-              setAppearance(a);
-            }}
+            onChange={(rotation) => updateSelection({ rotation })}
           />
           <div className="image-actions">
             <button
@@ -456,13 +449,13 @@ export default memo(function CustomizePanel() {
           palettes={PALETTES}
           disabled={s.solving}
           onSelect={({ colors }) => {
-            const a = structuredClone(s.appearance);
+            const stickers = { ...s.appearance.stickers };
             FACES.forEach((f) =>
               faceIds(f).forEach((id) => {
-                a.stickers[id].color = colors[f];
+                stickers[id] = { ...stickers[id], color: colors[f] };
               }),
             );
-            setAppearance(a);
+            setAppearance({ ...s.appearance, stickers });
           }}
         />
       </section>
