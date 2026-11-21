@@ -3,6 +3,8 @@ import cfop from 'rubiks-cube-solver/lib/index.common.js';
 import {
 apply,
 facelets,
+FACES,
+inverseMove,
 isSolved,
 isPictureSolved,
 toFaceletString,
@@ -15,6 +17,26 @@ import { correctCenters } from './centers';
 import type { SolveMode, SolveOutput } from '../engine/solver-types';
 import type { Message, Stage } from '../engine/types';
 let initialized = false;
+let nearby: Map<string, string[]> | undefined;
+function nearbySolutions() {
+  if (nearby) return nearby;
+  const table = new Map<string, string[]>();
+  const moves = FACES.flatMap((face) => [face, face + "'", face + '2']);
+  for (const first of moves) {
+    const state = new Cube().move(first);
+    const undoFirst = inverseMove(first);
+    table.set(state.asString(), [undoFirst]);
+    for (const second of moves) {
+      if (first[0] === second[0]) continue;
+      const undoSecond = inverseMove(second);
+      const key = state.move(second).asString();
+      if (!table.has(key)) table.set(key, [undoSecond, undoFirst]);
+      state.move(undoSecond);
+    }
+  }
+  nearby = table;
+  return table;
+}
 export function solveState(
   initial: CubeState,
   mode: SolveMode,
@@ -85,14 +107,19 @@ export function solveState(
       });
     }
   } else if (!isSolved(cube)) {
-    if (!initialized) {
-      onProgress({ key: 'legacy.m475' });
-      Cube.initSolver();
-      initialized = true;
+    const faceletState = toFaceletString(cube);
+    const direct = nearbySolutions().get(faceletState);
+    if (direct) {
+      moves.push(...direct);
+    } else {
+      if (!initialized) {
+        onProgress({ key: 'legacy.m475' });
+        Cube.initSolver();
+        initialized = true;
+      }
+      onProgress({ key: 'solver.searching' });
+      moves.push(...parseAlgorithm(Cube.fromString(faceletState).solve()));
     }
-    onProgress({ key: 'solver.searching' });
-    const c = Cube.fromString(toFaceletString(cube));
-    moves.push(...parseAlgorithm(c.solve()));
   }
   let result = apply(initial, moves);
   if (!isSolved(result)) throw new Error('solver.failed');
@@ -119,7 +146,7 @@ export function solveState(
         start,
         end: moves.length,
       });
-    if (!isPictureSolved(apply(initial, moves)))
+    if (!isPictureSolved(apply(result, centerMoves)))
       throw new Error('solver.failed');
   }
   return {

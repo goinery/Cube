@@ -18,7 +18,8 @@ const seeds: Record<string, string> = {
   'x-center': "R 2U 2R 2U' R' 2U 2R' 2U'",
   't-center': "R 2U 3R 2U' R' 2U 3R' 2U'",
 };
-type CycleTable = { pieces: number[]; words: Map<number, string[]> };
+type Cycle = { a: number; b: number; c: number; word: string[] };
+type CycleTable = { pieces: number[]; cycles: Cycle[] };
 const tables = new Map<string, CycleTable>();
 const cycleKey = (a: number, b: number, c: number) =>
   a < b && a < c
@@ -64,7 +65,13 @@ function cycleTable(def: Definition, kind: string) {
     }
   }
   if (words.size !== 4048) throw new Error('solver.invalid');
-  const table = { pieces, words };
+  const cycles = Array.from(words, ([key, word]) => ({
+    a: Math.floor(key / 576),
+    b: Math.floor(key / 24) % 24,
+    c: key % 24,
+    word: simplifyMoves(def, word),
+  }));
+  const table = { pieces, cycles };
   tables.set(key, table);
   return table;
 }
@@ -155,21 +162,15 @@ export function solveOrbit(
     pictures || !kind.includes('center')
       ? slot === home
       : faces[slot] === faces[home];
-  const words = [...table.words].map(([key, word]) => ({
-    a: Math.floor(key / 576),
-    b: Math.floor(key / 24) % 24,
-    c: key % 24,
-    word: simplifyMoves(def, word),
-  }));
   const result: string[] = [];
   for (
     let n = 0;
     n < 24 && at.some((home, slot) => !correct(slot, home));
     n++
   ) {
-    let best: (typeof words)[number] | undefined,
+    let best: Cycle | undefined,
       score = 0;
-    for (const cycle of words) {
+    for (const cycle of table.cycles) {
       const { a, b, c, word } = cycle;
       const gain =
         Number(correct(b, at[a])) +

@@ -95,8 +95,9 @@ function initialize() {
   if (parents.size !== 2048) throw new Error(tx('legacy.m423'));
 }
 export function correctCenters(cube: CubeState): string[] {
-  if (!parents) initialize();
   const wanted = encode(orientations(cube).map((v) => (4 - v) % 4));
+  if (wanted === 0) return [];
+  if (!parents) initialize();
   if (!parents!.has(wanted)) throw new Error(tx('legacy.m424'));
   let key = wanted;
   const result: string[][] = [];

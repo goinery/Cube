@@ -140,10 +140,8 @@ export function parseAlgorithm(input: string) {
     .split(/\s+/)
     .filter(Boolean);
   if (tokens.length > 20000) throw new Error(tx('legacy.m497'));
-  return tokens.map((token) => {
-    parseMove(token);
-    return token;
-  });
+  tokens.forEach(parseMove);
+  return tokens;
 }
 export function affects(
   piece: number,
@@ -159,18 +157,36 @@ export function moveRotation(move: Move) {
   const r = AXIS_ROTATIONS[move.axis];
   return move.direction === 1 ? r : INVERSE[r];
 }
-export function turn(state: PuzzleState, token: string): PuzzleState {
-  const move = parseMove(token),
-    r = moveRotation(move);
-  return {
-    rotations: state.rotations.map((p, i) =>
-      affects(i, p, move) ? COMPOSE[r][p] : p,
+const effects = new Map<string, { pieces: Uint8Array[]; frame: number[] }>();
+export function moveEffect(token: string) {
+  const cached = effects.get(token);
+  if (cached) return cached;
+  const move = parseMove(token);
+  const rotation = moveRotation(move);
+  const effect = {
+    pieces: PIECES.map((_, piece) =>
+      Uint8Array.from(ROTATIONS, (_, orientation) =>
+        affects(piece, orientation, move) ? COMPOSE[rotation][orientation] : orientation,
+      ),
     ),
-    frame: move.layer === 'base' ? COMPOSE[r][state.frame] : state.frame,
+    frame: COMPOSE[move.layer === 'base' ? rotation : 0],
   };
+  effects.set(token, effect);
+  return effect;
 }
-export const apply = (state: PuzzleState, tokens: string[]) =>
-  tokens.reduce(turn, state);
+export function apply(state: PuzzleState, tokens: string[]): PuzzleState {
+  if (!tokens.length) return state;
+  const rotations = state.rotations.slice();
+  let frame = state.frame;
+  for (const token of tokens) {
+    const effect = moveEffect(token);
+    for (let i = 0; i < rotations.length; i++)
+      rotations[i] = effect.pieces[i][rotations[i]];
+    frame = effect.frame[frame];
+  }
+  return { rotations, frame };
+}
+export const turn = (state: PuzzleState, token: string) => apply(state, [token]);
 export function isSolved(state: PuzzleState) {
   return state.rotations.every((r) => r === state.frame);
 }

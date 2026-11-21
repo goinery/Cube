@@ -1,4 +1,4 @@
-import { apply,inverse,moveSpec,solved } from './model';
+import { inverse,moveSpec,solved,turn } from './model';
 import type { Definition,PuzzleState } from './types';
 
 const cache = new WeakMap<Definition, Map<string, string[]>>();
@@ -25,12 +25,12 @@ export function shortSolution(
     for (const node of layer)
       for (let i = 0; i < tokens.length; i++) {
         if (node.last >= 0 && moves[node.last].key === moves[i].key) continue;
-        const moved = apply(def, node.state, [tokens[i]]),
+        const moved = turn(def, node.state, moves[i]),
           key = signature(moved);
         if (fromHome.has(key)) continue;
         const path = [...node.path, tokens[i]];
         fromHome.set(key, path);
-        next.push({ state: moved, path, last: i });
+        if (depth === 0) next.push({ state: moved, path, last: i });
       }
     layer = next;
   }
@@ -43,11 +43,10 @@ export function shortSolution(
     for (const node of layer)
       for (let i = 0; i < tokens.length; i++) {
         if (node.last >= 0 && moves[node.last].key === moves[i].key) continue;
-        const moved = apply(def, node.state, [tokens[i]]),
-          path = [...node.path, tokens[i]];
+        const moved = turn(def, node.state, moves[i]);
         const other = fromHome.get(signature(moved));
-        if (other) return [...path, ...inverse(def, other)];
-        if (depth === 0) next.push({ state: moved, path, last: i });
+        if (other) return [...node.path, tokens[i], ...inverse(def, other)];
+        if (depth === 0) next.push({ state: moved, path: [tokens[i]], last: i });
       }
     layer = next;
   }

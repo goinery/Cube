@@ -1,7 +1,7 @@
 import { Quaternion } from 'three';
 import { cubeDefinition } from '../nxn/definition';
 import { megaminxDefinition } from '../megaminx/definition';
-import { vec, rotatePoint } from './math';
+import { vec } from './math';
 import type { Definition, Move, PuzzleId, PuzzleState, V3 } from './types';
 export { rotatePoint } from './math';
 
@@ -20,6 +20,48 @@ export const solved = (def: Definition): PuzzleState => ({
   rotations: def.pieces.map(() => 0),
 });
 const moveCache = new WeakMap<Definition, Map<string, Move>>();
+function buildFaceTables(def: Definition) {
+  const normals = def.faces.map((face) => vec(face.normal));
+  const destinations = def.group.quaternions.map((rotation) =>
+    normals.map((normal) => {
+      const rotated = normal.clone().applyQuaternion(rotation);
+      return normals.findIndex((candidate) => candidate.dot(rotated) > 0.99999);
+    }),
+  );
+  const faceIndices = new Map(def.faces.map((face, i) => [face.id, i]));
+  const tileFaces = def.tiles.map((tile) => faceIndices.get(tile.face)!);
+  const layers = normals.map(() => new Uint8Array(def.pieces.length));
+  if (def.id === 'megaminx') {
+    def.tiles.forEach((tile, i) => { layers[tileFaces[i]][tile.piece] = 1; });
+  } else {
+    def.pieces.forEach((piece, i) => {
+      const anchor = vec(piece.anchor);
+      normals.forEach((normal, face) => {
+        layers[face][i] = Math.round((def.order - 1 - normal.dot(anchor)) / 2) + 1;
+      });
+    });
+  }
+  return { destinations, tileFaces, layers };
+}
+const faceTables = new WeakMap<Definition, ReturnType<typeof buildFaceTables>>();
+function tablesFor(def: Definition) {
+  let tables = faceTables.get(def);
+  if (!tables) {
+    tables = buildFaceTables(def);
+    faceTables.set(def, tables);
+  }
+  return tables;
+}
+function layerPredicate(
+  def: Definition,
+  face: number,
+  matches: (layer: number) => boolean,
+): Move['affects'] {
+  const { destinations, layers } = tablesFor(def);
+  // Look up the home face that points along the turn axis in each orientation.
+  const byRotation = def.group.inverse.map((inverse) => layers[destinations[inverse][face]]);
+  return (piece, orientation) => matches(byRotation[orientation][piece]);
+}
 export function moveSpec(def: Definition, token: string): Move {
   let cache = moveCache.get(def);
   if (!cache) {
@@ -48,21 +90,11 @@ export function moveSpec(def: Definition, token: string): Move {
     axis = face.normal;
     key = whole ? `@${name}` : wide ? `${name}w` : name;
     angle = -def.step * power * sign;
-    const opposite = vec(axis).negate();
-    affects = (piece, orientation) => {
-      if (whole) return true;
-      const p = def.pieces[piece];
-      const onFace = p.tiles.some((id) => {
-        const tile = def.tiles.find((t) => t.id === id)!;
-        const n = def.faces.find((f) => f.id === tile.face)!.normal;
-        return (
-          vec(rotatePoint(def, orientation, n)).dot(
-            wide ? opposite : vec(axis),
-          ) > 0.99999
-        );
-      });
-      return wide ? !onFace : onFace;
-    };
+    const normal = vec(axis);
+    const faceIndex = wide
+      ? def.faces.findIndex((f) => normal.dot(vec(f.normal)) < -0.99999)
+      : def.faces.indexOf(face);
+    affects = whole ? () => true : layerPredicate(def, faceIndex, (onFace) => onFace === (wide ? 0 : 1));
   } else {
     const match = /^(?:(\d+))?([URFDLBxyzMESurfdlb])(w)?(2'?|')?$/.exec(token);
     if (!match) throw new Error('algorithm.invalid');
@@ -91,11 +123,6 @@ export function moveSpec(def: Definition, token: string): Move {
       (w && (middle || rotation))
     )
       throw new Error('algorithm.layerRange');
-    const levels = rotation
-      ? Array.from({ length: def.order }, (_, i) => i)
-      : wide
-        ? Array.from({ length: count }, (_, i) => i)
-        : [depth - 1];
     angle =
       -def.step *
       (suffix?.startsWith('2') ? 2 : 1) *
@@ -107,16 +134,9 @@ export function moveSpec(def: Definition, token: string): Move {
         : wide
           ? `${count === 2 ? '' : count}${upper}w`
           : `${depth === 1 ? '' : depth}${upper}`;
-    affects = (piece, orientation) =>
-      levels.some(
-        (layer) =>
-          Math.abs(
-            vec(rotatePoint(def, orientation, def.pieces[piece].anchor)).dot(
-              vec(axis),
-            ) -
-              (def.order - 1 - layer * 2),
-          ) < 1e-5,
-      );
+    affects = whole
+      ? () => true
+      : layerPredicate(def, def.faces.indexOf(face), (layer) => wide ? layer <= count : layer === depth);
   }
   const q = new Quaternion().setFromAxisAngle(vec(axis), angle);
   const rotation = def.group.quaternions.findIndex(
@@ -137,20 +157,24 @@ export function parseAlgorithm(def: Definition, input: string): string[] {
   tokens.forEach((token) => moveSpec(def, token));
   return tokens;
 }
-export function turn(
-  def: Definition,
-  state: PuzzleState,
-  token: string,
-): PuzzleState {
-  const move = moveSpec(def, token);
-  return {
-    rotations: state.rotations.map((r, i) =>
-      move.affects(i, r) ? def.group.multiply[move.rotation][r] : r,
-    ),
-  };
+function applyMove(def: Definition, rotations: number[], move: Move) {
+  const rotated = def.group.multiply[move.rotation];
+  for (let i = 0; i < rotations.length; i++) {
+    const r = rotations[i];
+    if (move.affects(i, r)) rotations[i] = rotated[r];
+  }
 }
-export const apply = (def: Definition, state: PuzzleState, tokens: string[]) =>
-  tokens.reduce((s, t) => turn(def, s, t), state);
+export function turn(def: Definition, state: PuzzleState, token: string | Move): PuzzleState {
+  const rotations = state.rotations.slice();
+  applyMove(def, rotations, typeof token === 'string' ? moveSpec(def, token) : token);
+  return { rotations };
+}
+export function apply(def: Definition, state: PuzzleState, tokens: string[]): PuzzleState {
+  if (!tokens.length) return state;
+  const rotations = state.rotations.slice();
+  for (const token of tokens) applyMove(def, rotations, moveSpec(def, token));
+  return { rotations };
+}
 export function inverseMove(def: Definition, token: string): string {
   if (token.endsWith('++')) return token.replace('++', '--');
   if (token.endsWith('--')) return token.replace('--', '++');
@@ -163,19 +187,13 @@ export function pictureSolved(def: Definition, state: PuzzleState): boolean {
   return state.rotations.every((r) => r === 0);
 }
 export function colorSolved(def: Definition, state: PuzzleState): boolean {
-  return def.faces.every((face) => {
-    let color: string | undefined;
-    return def.tiles.every((tile) => {
-      const n = def.faces.find((f) => f.id === tile.face)!.normal;
-      if (
-        vec(rotatePoint(def, state.rotations[tile.piece], n)).dot(
-          vec(face.normal),
-        ) < 0.99999
-      )
-        return true;
-      if (!color) color = tile.face;
-      return color === tile.face;
-    });
+  const { destinations, tileFaces } = tablesFor(def);
+  const colors: number[] = [];
+  return def.tiles.every((tile, i) => {
+    const color = tileFaces[i];
+    const face = destinations[state.rotations[tile.piece]][color];
+    if (colors[face] === undefined) colors[face] = color;
+    return colors[face] === color;
   });
 }
 export function scramble(

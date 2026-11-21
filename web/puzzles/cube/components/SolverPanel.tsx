@@ -45,7 +45,9 @@ export default memo(function SolverPanel() {
     playerRef = useRef<HTMLDivElement>(null);
   useEffect(
     () => () => {
+      solveGeneration.current++;
       worker.current?.terminate();
+      worker.current = null;
       if (timer.current) clearTimeout(timer.current);
       patch({ solving: false });
     },
@@ -58,16 +60,20 @@ export default memo(function SolverPanel() {
     blocked.appearance === s.appearance
       ? blocked.report
       : null;
+  function finishSolve() {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    patch({ solving: false, solveStatus: '' });
+  }
   function cancel() {
     solveGeneration.current++;
     worker.current?.terminate();
     worker.current = null;
-    if (timer.current) clearTimeout(timer.current);
-    patch({ solving: false, solveStatus: '' });
+    finishSolve();
   }
   async function solve() {
-    const request = ++solveGeneration.current;
     if (getState().solving || getState().busy) return;
+    const request = ++solveGeneration.current;
     pause();
     patch({ solving: true, solveStatus: tx('motion.aligning') });
     await alignCube();
@@ -100,7 +106,7 @@ export default memo(function SolverPanel() {
     setResult(null);
     let w: Worker;
     try {
-      w = new Worker(
+      w = worker.current ?? new Worker(
         new URL('../../engine/solver.worker.ts', import.meta.url),
         { type: 'module' },
       );
@@ -122,7 +128,8 @@ export default memo(function SolverPanel() {
         notify(tx(e.data.key));
       } else if (e.data.type === 'result') {
         const r = e.data.result;
-        cancel();
+        w.onmessage = null;
+        finishSolve();
         setResult(r);
         if (!r.moves.length) {
           notify(tx('solver.already'));

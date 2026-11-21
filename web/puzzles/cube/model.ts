@@ -38,15 +38,22 @@ export const identity = (): Basis => [
 export const transform = (v: Vec, b: Basis): Vec =>
   [0, 1, 2].map((i) => v[0] * b[0][i] + v[1] * b[1][i] + v[2] * b[2][i]) as Vec;
 export function rotate(v: Vec, axis: number, turns: number): Vec {
-  let r: Vec = [...v];
-  for (let i = 0; i < ((turns % 4) + 4) % 4; i++)
-    r =
-      axis === 0
-        ? [r[0], -r[2], r[1]]
-        : axis === 1
-          ? [r[2], r[1], -r[0]]
-          : [-r[1], r[0], r[2]];
-  return r.map((n) => (n === 0 ? 0 : n)) as Vec;
+  const result: Vec = [...v];
+  rotateInPlane(result, (axis + 1) % 3, (axis + 2) % 3, ((turns % 4) + 4) % 4);
+  return result;
+}
+function rotateInPlane(v: Vec, a: number, b: number, quarters: number) {
+  const x = v[a], y = v[b];
+  if (quarters === 1) {
+    v[a] = -y || 0;
+    v[b] = x;
+  } else if (quarters === 2) {
+    v[a] = -x || 0;
+    v[b] = -y || 0;
+  } else if (quarters === 3) {
+    v[a] = y;
+    v[b] = -x || 0;
+  }
 }
 export interface Sticker {
   id: string;
@@ -86,24 +93,23 @@ export function parseAlgorithm(input: string): string[] {
   if (tokens.length > 20000) throw new Error(tx('legacy.m440'));
   return tokens.map((t) => t.replace("2'", '2'));
 }
+const moveAxes: Record<string, [number, number, number]> = {
+  R: [0, 1, -1],
+  L: [0, -1, 1],
+  U: [1, 1, -1],
+  D: [1, -1, 1],
+  F: [2, 1, -1],
+  B: [2, -1, 1],
+  M: [0, 0, 1],
+  E: [1, 0, 1],
+  S: [2, 0, -1],
+  X: [0, 1, -1],
+  Y: [1, 1, -1],
+  Z: [2, 1, -1],
+};
 export function moveSpec(token: string): Move {
-  const f = token[0],
-    upper = f.toUpperCase();
-  const map: Record<string, [number, number, number]> = {
-    R: [0, 1, -1],
-    L: [0, -1, 1],
-    U: [1, 1, -1],
-    D: [1, -1, 1],
-    F: [2, 1, -1],
-    B: [2, -1, 1],
-    M: [0, 0, 1],
-    E: [1, 0, 1],
-    S: [2, 0, -1],
-    X: [0, 1, -1],
-    Y: [1, 1, -1],
-    Z: [2, 1, -1],
-  };
-  const [axis, layer, sign] = map[upper];
+  const f = token[0];
+  const [axis, layer, sign] = moveAxes[f.toUpperCase()];
   const layers = 'xyz'.includes(f)
     ? [-1, 0, 1]
     : 'urfdlb'.includes(f) || token.includes('w')
@@ -144,19 +150,33 @@ export function solved(): CubeState {
   return pieces;
 }
 export function turn(state: CubeState, token: string): CubeState {
-  const { axis, layers, turns } = moveSpec(token);
-  return state.map((p) =>
-    !layers.includes(p.pos[axis])
-      ? p
-      : {
-          ...p,
-          pos: rotate(p.pos, axis, turns),
-          basis: p.basis.map((v) => rotate(v, axis, turns)) as Basis,
-        },
-  );
+  return apply(state, [token]);
 }
-export const apply = (state: CubeState, tokens: string[]) =>
-  tokens.reduce(turn, state);
+export function apply(state: CubeState, tokens: string[]): CubeState {
+  if (!tokens.length) return state;
+  const result = state.slice();
+  for (const token of tokens) {
+    const { axis, layers, turns } = moveSpec(token);
+    const a = (axis + 1) % 3, b = (axis + 2) % 3;
+    const quarters = ((turns % 4) + 4) % 4;
+    for (let i = 0; i < result.length; i++) {
+      let piece = result[i];
+      if (!layers.includes(piece.pos[axis])) continue;
+      // Only the first move touching a piece needs its own writable pose.
+      if (piece === state[i]) {
+        piece = {
+          ...piece,
+          pos: [...piece.pos],
+          basis: piece.basis.map((vector) => [...vector]) as Basis,
+        };
+        result[i] = piece;
+      }
+      rotateInPlane(piece.pos, a, b, quarters);
+      for (const vector of piece.basis) rotateInPlane(vector, a, b, quarters);
+    }
+  }
+  return result;
+}
 export const inverseMove = (m: string) =>
   m.includes('2') ? m : m.endsWith("'") ? m.slice(0, -1) : m + "'";
 export const inverse = (moves: string[]) =>
@@ -169,7 +189,10 @@ export interface Facelet {
   col: number;
   angle: number;
 }
+const faceletMaps = new WeakMap<CubeState, Record<Face, Facelet[]>>();
 export function facelets(state: CubeState): Record<Face, Facelet[]> {
+  const cached = faceletMaps.get(state);
+  if (cached) return cached;
   const result = Object.fromEntries(FACES.map((f) => [f, Array(9)])) as Record<
     Face,
     Facelet[]
@@ -187,6 +210,7 @@ export function facelets(state: CubeState): Record<Face, Facelet[]> {
       );
       result[face][row * 3 + col] = { sticker, piece, face, row, col, angle };
     }
+  faceletMaps.set(state, result);
   return result;
 }
 export function toFaceletString(state: CubeState): string {

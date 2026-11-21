@@ -503,6 +503,17 @@ export async function seek(target: number) {
   const moves = backwards
     ? p.moves.slice(target, p.index).reverse().map(inverseMove)
     : p.moves.slice(p.index, target);
+  if (!moves.length) return;
+  if (!state.partials.length) {
+    const history = backwards ? state.history : [...state.history.slice(0, state.cursor), ...moves];
+    patch({
+      puzzle: apply(state.puzzle, moves),
+      history,
+      cursor: backwards ? state.cursor - moves.length : history.length,
+      player: { ...p, index: target, playing: false },
+    });
+    return;
+  }
   if (!canPerformSequence(moves)) return;
   for (const token of moves) {
     if (!(await perform(token, backwards ? 'undo' : 'player', true))) return;
@@ -517,6 +528,7 @@ export async function seek(target: number) {
 }
 function canPerformSequence(moves: string[]) {
   let partials = state.partials;
+  if (!partials.length) return true;
   for (const token of moves) {
     const move = parseMove(token),
       conflicts = partials.filter((p) => turnsConflict(p, move));

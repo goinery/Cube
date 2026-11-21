@@ -4,9 +4,9 @@ AXES,
 COMPOSE,
 INVERSE,
 ROTATIONS,
-affects,
 apply,
 isSolved,
+moveEffect,
 moveRotation,
 moveToken,
 parseMove,
@@ -21,95 +21,112 @@ interface Coordinate {
   transitions: Uint16Array;
 }
 function coordinate(pieces: number[]): Coordinate {
+  const effects = MOVES.map(moveEffect);
   const states = [pieces.map(() => 0)],
     index = new Map([[0, 0]]),
     transitions: number[] = [];
   for (let head = 0; head < states.length; head++) {
-    for (const move of specs) {
-      const rotation = moveRotation(move);
-      const next = states[head].map((r, i) =>
-        affects(pieces[i], r, move) ? COMPOSE[rotation][r] : r,
-      );
-      const key = encode(next);
+    const current = states[head];
+    for (let m = 0; m < specs.length; m++) {
+      const rotations = effects[m].pieces;
+      let key = 0;
+      for (let i = 0; i < pieces.length; i++)
+        key = key * 12 + rotations[pieces[i]][current[i]];
       let n = index.get(key);
       if (n === undefined) {
         n = states.length;
         index.set(key, n);
-        states.push(next);
+        states.push(current.map((r, i) => rotations[pieces[i]][r]));
       }
       transitions.push(n);
     }
   }
   return { index, transitions: Uint16Array.from(transitions) };
 }
-let tables:
-  | {
-      edges: Coordinate;
-      centers: Coordinate;
-      distance: Uint8Array;
-      width: number;
-    }
-  | undefined;
-export function prepareSolver(progress?: (status: string) => void) {
-  if (tables) return tables;
+function buildTables(progress?: (status: string) => void) {
   progress?.(tx('legacy.m500'));
   const edges = coordinate([8, 9, 10, 11, 12, 13]),
     centers = coordinate([4, 5, 6, 7]);
-  const width = centers.index.size,
-    count = edges.index.size * width;
-  const distance = new Uint8Array(count).fill(255),
-    queue = new Uint32Array(count);
-  distance[0] = 0;
-  let tail = 1;
-  progress?.(tx('legacy.m501'));
-  for (let head = 0; head < tail; head++) {
-    const state = queue[head],
-      e = Math.floor(state / width),
-      c = state % width;
-    for (let m = 0; m < 8; m++) {
-      const next =
-        edges.transitions[e * 8 + m] * width + centers.transitions[c * 8 + m];
-      if (distance[next] !== 255) continue;
-      distance[next] = distance[state] + 1;
-      queue[tail++] = next;
-    }
+  const width = centers.index.size;
+  function advance(key: number, move: number) {
+    const edge = Math.floor(key / width), center = key % width;
+    return edges.transitions[edge * MOVES.length + move] * width +
+      centers.transitions[center * MOVES.length + move];
   }
-  tables = { edges, centers, distance, width };
-  return tables;
+  progress?.(tx('legacy.m501'));
+  // Cache a complete five-turn neighbourhood. The forward search stops on
+  // first contact with its boundary, preserving shortest body solutions.
+  const distance = new Map([[0, 0]]);
+  let frontier = [0];
+  for (let depth = 1; depth <= 5; depth++) {
+    const nextFrontier: number[] = [];
+    for (const state of frontier) {
+      for (let m = 0; m < MOVES.length; m++) {
+        const next = advance(state, m);
+        if (distance.has(next)) continue;
+        distance.set(next, depth);
+        nextFrontier.push(next);
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return { edges, centers, distance, width, advance };
+}
+type SolverTables = ReturnType<typeof buildTables>;
+let tables: SolverTables | undefined;
+export function prepareSolver(progress?: (status: string) => void) {
+  return tables ??= buildTables(progress);
+}
+function bodySolution(start: number, { distance, advance }: SolverTables) {
+  const path: string[] = [];
+  let meeting = start;
+  if (!distance.has(start)) {
+    const queue = [start], incoming = new Map([[start, -1]]);
+    search: for (let head = 0; head < queue.length; head++) {
+      for (let m = 0; m < MOVES.length; m++) {
+        const next = advance(queue[head], m);
+        if (incoming.has(next)) continue;
+        incoming.set(next, m);
+        if (distance.has(next)) {
+          meeting = next;
+          break search;
+        }
+        queue.push(next);
+      }
+    }
+    if (meeting === start) throw new Error(tx('legacy.m502'));
+    for (let key = meeting; key !== start;) {
+      const m = incoming.get(key)!;
+      path.push(MOVES[m]);
+      key = advance(key, m ^ 1);
+    }
+    path.reverse();
+  }
+  while (meeting !== 0) {
+    const depth = distance.get(meeting)!;
+    const move = specs.findIndex((_, m) => distance.get(advance(meeting, m)) === depth - 1);
+    path.push(MOVES[move]);
+    meeting = advance(meeting, move);
+  }
+  return path;
 }
 export function solvePuzzle(
   original: PuzzleState,
   progress?: (status: string) => void,
 ) {
-  const { edges, centers, distance, width } = prepareSolver(progress);
   const inv = INVERSE[original.frame];
   let state: PuzzleState = {
     rotations: original.rotations.map((r) => COMPOSE[inv][r]),
     frame: 0,
   };
-  const e = edges.index.get(encode(state.rotations.slice(8))),
-    c = centers.index.get(encode(state.rotations.slice(4, 8)));
-  if (e === undefined || c === undefined || distance[e * width + c] === 255)
-    throw new Error(tx('legacy.m502'));
-  let key = e * width + c;
   const moves: string[] = [];
-  while (distance[key]) {
-    const edge = Math.floor(key / width),
-      center = key % width;
-    const m = specs.findIndex(
-      (_, i) =>
-        distance[
-          edges.transitions[edge * 8 + i] * width +
-            centers.transitions[center * 8 + i]
-        ] ===
-        distance[key] - 1,
-    );
-    const token = MOVES[m];
-    moves.push(token);
-    state = turn(state, token);
-    key =
-      edges.transitions[edge * 8 + m] * width +
-      centers.transitions[center * 8 + m];
+  if (state.rotations.slice(4).some((r) => r !== 0)) {
+    const tables = prepareSolver(progress);
+    const e = tables.edges.index.get(encode(state.rotations.slice(8))),
+      c = tables.centers.index.get(encode(state.rotations.slice(4, 8)));
+    if (e === undefined || c === undefined) throw new Error(tx('legacy.m502'));
+    moves.push(...bodySolution(e * tables.width + c, tables));
+    state = apply(state, moves);
   }
   const bodyLength = moves.length;
   for (let axis = 0; axis < 4; axis++) {

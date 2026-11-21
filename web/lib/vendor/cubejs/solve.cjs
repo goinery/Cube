@@ -489,43 +489,27 @@
   };
 
   computePruningTable = function(phase, size, currentCoords, nextIndex) {
-    var current, depth, done, index, len, m, move, moves, next, o, ref, table, x;
-    // Initialize all values to 0xF
-    table = (function() {
-      var m, ref, results;
-      results = [];
-      for (x = m = 0, ref = Math.ceil(size / 8) - 1; (0 <= ref ? m <= ref : m >= ref); x = 0 <= ref ? ++m : --m) {
-        results.push(0xFFFFFFFF);
-      }
-      return results;
-    })();
-    if (phase === 1) {
-      moves = allMoves1;
-    } else {
-      moves = allMoves2;
-    }
-    depth = 0;
-    pruning(table, 0, depth);
-    done = 1;
-    // In each iteration, take each state found in the previous depth and
-    // compute the next state. Stop when all states have been assigned a
-    // depth.
-    while (done !== size) {
-      for (index = m = 0, ref = size - 1; (0 <= ref ? m <= ref : m >= ref); index = 0 <= ref ? ++m : --m) {
-        if (!(pruning(table, index) === depth)) {
-          continue;
-        }
-        current = currentCoords(index);
-        for (o = 0, len = moves.length; o < len; o++) {
-          move = moves[o];
-          next = nextIndex(current, move);
-          if (pruning(table, next) === 0xF) {
-            pruning(table, next, depth + 1);
-            done++;
-          }
+    const table = new Uint32Array(Math.ceil(size / 8)).fill(0xFFFFFFFF);
+    const moves = phase === 1 ? allMoves1 : allMoves2;
+    pruning(table, 0, 0);
+    let done = 1;
+    for (let depth = 0; done < size; depth++) {
+      // Both phases include inverse moves. When most states are known,
+      // find a frontier neighbour for each unknown state instead.
+      const backwards = done > size / 2;
+      const source = backwards ? 0xF : depth;
+      const target = backwards ? depth : 0xF;
+      for (let index = 0; index < size; index++) {
+        if (pruning(table, index) !== source) continue;
+        const current = currentCoords(index);
+        for (const move of moves) {
+          const next = nextIndex(current, move);
+          if (pruning(table, next) !== target) continue;
+          pruning(table, backwards ? index : next, depth + 1);
+          done++;
+          if (backwards) break;
         }
       }
-      depth++;
     }
     return table;
   };

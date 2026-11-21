@@ -6,7 +6,6 @@ colorSolved,
 pictureSolved
 } from './model';
 import { shortSolution } from './short-search';
-import { solveSmallOrMinx } from './solver-bridge';
 import { solveNxn } from '../nxn/solver';
 import { simplifyMoves } from './orbit-solver';
 import { minxFrame } from '../megaminx/frame';
@@ -27,10 +26,11 @@ export async function solvePuzzle(
   if (short) return { moves: short, stages: [] as Stage[] };
   let moves: string[];
   progress({ key: 'solver.searching' });
-  const frame = def.id === 'megaminx' ? minxFrame(def, state) : [];
+  const frame = minxFrame(def, state);
   const normalized = apply(def, state, frame);
+  const { solveSmallOrMinx } = await import('./solver-bridge');
   moves = [...frame, ...(await solveSmallOrMinx(def, normalized))];
-  if (def.id === 'megaminx' && pictures) {
+  if (pictures) {
     progress({ key: 'solver.centerPictures' });
     moves.push(...solveMinxCenters(def, apply(def, state, moves)));
   }
