@@ -213,6 +213,10 @@
   font-weight: 600;
 }
 .fps-presets {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
@@ -358,19 +362,24 @@
 .puzzle-switch-trigger:hover {
   background: #dedede15;
 }
+.puzzle-switch-positioner {
+  z-index: 70;
+}
 .puzzle-switch-menu {
-  position: absolute;
-  top: calc(100% + 12px);
-  left: 0;
-  width: 235px;
+  width: min(235px, var(--available-width));
+  max-height: var(--available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   background: #282828;
   border: 1px solid #4d4d4d;
   border-radius: 12px;
   box-shadow: 0 14px 40px #0006;
-  z-index: 70;
 }
-.puzzle-switch-menu button {
+.puzzle-switch-option {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
   width: 100%;
   gap: 13px;
   padding: 13px 12px;
@@ -378,15 +387,15 @@
   text-align: left;
   justify-content: flex-start;
 }
-.puzzle-switch-menu button:hover,
-.puzzle-switch-menu button[aria-pressed='true'] {
+.puzzle-switch-option[data-highlighted] {
   background: #dedede12;
   color: #e2e2e2;
+  outline: 1px solid #dedede65;
 }
-.puzzle-switch-menu button span {
+.puzzle-switch-option > span {
   flex: 1;
 }
-.puzzle-switch-menu button strong {
+.puzzle-switch-option strong {
   display: block;
   font-size: 13px;
   letter-spacing: 0;

@@ -48,6 +48,7 @@ export function createPuzzleInteraction(options: {
     startX: number;
     startY: number;
     hit: T.Intersection | null;
+    tile?: string;
     orbit: boolean;
     moved: boolean;
   } | null = null;
@@ -119,6 +120,7 @@ export function createPuzzleInteraction(options: {
       startX: e.clientX,
       startY: e.clientY,
       hit: h,
+      tile: h?.object.userData.tile,
       orbit:
         !h ||
         e.button !== 0 ||
@@ -248,15 +250,18 @@ export function createPuzzleInteraction(options: {
     }
   }
   function onUp(e: PointerEvent) {
-    pointers.delete(e.pointerId);
+    if (!pointers.delete(e.pointerId)) return;
     if (pinch) {
-      if (pointers.size < 2) pinch = null;
-      down = null;
+      pinch = pinchState();
+      if (pointers.size === 1) {
+        const [id, { x, y }] = pointers.entries().next().value!;
+        down = { id, x, y, startX: x, startY: y, hit: null, orbit: true, moved: true };
+      }
       invalidate();
       return;
     }
-    if (down && !down.moved && !drag) {
-      const tile = down.hit?.object.userData.tile;
+    if (e.type === 'pointerup' && down && !down.moved && !drag) {
+      const tile = down.tile;
       if (tile && ['customize', 'inspect'].includes(session.state.mode))
         session.select(tile);
       else if (!down.hit) {
@@ -267,7 +272,7 @@ export function createPuzzleInteraction(options: {
         else session.patch({ selected: [] });
       }
     }
-    finish(e.type === 'pointercancel');
+    finish(e.type !== 'pointerup');
   }
   function wheel(e: WheelEvent) {
     e.preventDefault();
@@ -286,19 +291,12 @@ export function createPuzzleInteraction(options: {
   function context(e: Event) {
     e.preventDefault();
   }
-  function lostCapture(e: PointerEvent) {
-    if (pointers.has(e.pointerId)) {
-      pointers.delete(e.pointerId);
-      finish(true);
-    }
-  }
-
   const dispose = bindViewportEvents(renderer.domElement, {
     pointerdown: onDown,
     pointermove: onMove,
     pointerup: onUp,
     pointercancel: onUp,
-    lostpointercapture: lostCapture,
+    lostpointercapture: onUp,
     wheel,
     dblclick: double,
     contextmenu: context,

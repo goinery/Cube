@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { ArrowUpRight, CheckCircle2, LoaderCircle, X } from 'lucide-react';
 import { useTranslation } from '@/lib/i18n';
 import type { Solution, SolveMode } from '@/puzzles/engine/solver-types';
@@ -23,30 +23,33 @@ export default function SolverPanel({
   onSolve, onCancel, cfop, notice, children,
 }: Props) {
   const { t } = useTranslation();
+  const methodId = useId();
   return (
     <>
       <div className="section-head">
         <h3>{t('solver.title')}</h3>
       </div>
       {cfop && (
-        <div className="solver-options" role="group" aria-label={t('solver.method')}>
+        <fieldset className="solver-options" aria-label={t('solver.method')}>
           {(['standard', 'cfop'] as const).map((mode) => (
             <button
               key={mode}
               type="button"
               className={cfop.mode === mode ? 'active' : ''}
               aria-pressed={cfop.mode === mode}
+              aria-label={t(`solver.${mode}`)}
+              aria-describedby={`${methodId}-${mode}`}
               disabled={solving}
               onClick={() => cfop.onModeChange(mode)}
             >
               <i aria-hidden="true" />
               <span>
                 <strong>{t(`solver.${mode}`)}</strong>
-                <small>{t(`solver.${mode}Description`)}</small>
+                <small id={`${methodId}-${mode}`}>{t(`solver.${mode}Description`)}</small>
               </span>
             </button>
           ))}
-        </div>
+        </fieldset>
       )}
       {notice}
       <Toggle
@@ -74,18 +77,18 @@ export default function SolverPanel({
         </output>
       )}
       {result && (
-        <div className="solver-result" role="status">
+        <output className="solver-result">
           <CheckCircle2 size={17} />
-          <div>
+          <span>
             <strong>{t('solver.done', { count: result.count, seconds: result.seconds })}</strong>
             {result.colorMoves !== undefined && (
-              <p>{t('solver.breakdown', {
+              <span className="solver-breakdown">{t('solver.breakdown', {
                 colors: result.colorMoves,
                 pictures: result.centerMoves ?? 0,
-              })}</p>
+              })}</span>
             )}
-          </div>
-        </div>
+          </span>
+        </output>
       )}
       {children}
     </>

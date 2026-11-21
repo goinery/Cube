@@ -504,12 +504,6 @@ export function useFaceAnchors(session: Session) {
     session.getFaceAnchors,
   );
 }
-export function stopSessions() {
-  sessions.forEach((s) => {
-    s.stop();
-    s.cancelSolve();
-  });
-}
 export function simplify(def: Definition, moves: string[]) {
   const result: string[] = [];
   for (const token of moves) {

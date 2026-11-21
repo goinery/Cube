@@ -2,46 +2,35 @@ import SolverPanel from './SolverPanel';
 import ShortcutEditor from '@/components/workspace/ShortcutEditor';
 import CustomizePanel from './CustomizePanel';
 import { MagneticControls, AssemblyControls } from '@/components/workspace/SettingsControls';
-import PlayerControls,{ MoveTrack } from '@/components/workspace/PlayerControls';
 import Notice from '@/components/workspace/Notice';
-import CameraControls,{ EasingControl } from '@/components/workspace/CameraControls';
-import PhotoDialog from './PhotoDialog';
-import { importImage } from '@/lib/workspace/images';
-import { download } from '@/lib/workspace/files';
+import CameraControls from '@/components/workspace/CameraControls';
 import AlgorithmPanel from './AlgorithmPanel';
-import { captureProject,importProject,restoreLocal,saveLocal,setAutoSave,watchAutosave } from '@/puzzles/pyraminx/persistence';
-import PalettePresets from '@/components/workspace/PalettePresets';
+import { restoreLocal,saveLocal,setAutoSave,watchAutosave } from '@/puzzles/pyraminx/persistence';
 import StageStatus from '@/components/workspace/StageStatus';
 import QuickActions, { HistoryActions } from '@/components/workspace/QuickActions';
 import InteractionHint from '@/components/workspace/InteractionHint';
 import { tx,useLanguage } from '@/lib/i18n';
-import { useEffect,useRef,useState } from 'react';
+import { useEffect,useState } from 'react';
 import {
 CircleStop,
 Copy,
-Download,Focus,
+Focus,
 Play,
 RotateCcw,
-Upload,
-WandSparkles,
-X
 } from 'lucide-react';
 import type { PuzzleType } from '@/components/workspace/PuzzleSwitcher';
 import WorkspaceHeader from '@/components/workspace/WorkspaceHeader';
 import WorkspacePanel,{ useWorkspacePanel } from '@/components/workspace/WorkspacePanel';
 
-import { Choice,Range,Toggle } from '@/components/workspace/Controls';
+import { Choice,Toggle } from '@/components/workspace/Controls';
 import type { Mode,View } from '@/lib/workspace/types';
 import {
-formatShortcut,
 keyboardShortcut,
 shouldIgnoreShortcut,
 } from '@/lib/workspace/keybindings';
-import { FACE_HEIGHT_RATIO } from '@/puzzles/pyraminx/appearance';
 import {
 AXES,
 FACE_COLORS,
-PYRAMINX_PALETTES,
 FACE_NAMES,
 PIECES,
 TILES,
@@ -54,26 +43,21 @@ align,
 applyInstant,
 cameraActions,
 cancelSolve,
-defaultColors,
 defaultKeys,getState,
 loadPlayer,
-next,
 notify,
 patch,
 pause,
 runQuickAction,
 perform,
 play,
-previous,
 redo,
 replayHistory,
-resetPuzzle,seek,
+resetPuzzle,
 setPresentation,
 settings,
-startSolve,
 undo,
 usePyraminx,
-type Photo
 } from '@/puzzles/pyraminx/store';
 import Viewport from './Viewport';
 export default function PyraminxApp({
@@ -92,6 +76,7 @@ export default function PyraminxApp({
     const cleanup = watchAutosave();
     return () => {
       pause();
+      cancelSolve();
       cleanup();
     };
   }, []);
@@ -362,7 +347,7 @@ export default function PyraminxApp({
                 if (s.player?.title === tx('legacy.m393')) {
                   pause();
                   patch({ player: null });
-                } else replayHistory();
+                } else void replayHistory();
               }}
             >
               {s.player?.title === tx('legacy.m393')

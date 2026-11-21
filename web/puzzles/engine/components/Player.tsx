@@ -48,8 +48,19 @@ export default function Player({ session }: { session: Session }) {
           ))}
         </div>
       )}
-      <MoveTrack moves={p.moves} index={p.index} onSeek={(i) => {void session.seek(i);}} disabled={s.solving}/>
-      <PlayerControls index={p.index} length={p.moves.length} playing={p.playing} disabled={s.solving} onSeek={(i) => {void session.seek(i);}} onPrevious={() => {void session.previous();}} onNext={() => {void session.next();}} onPlay={() => {void session.play();}} onPause={() => session.pause()} onStop={() => session.stop()}/>
+      <MoveTrack moves={p.moves} index={p.index} onSeek={(i) => session.seek(i)} disabled={s.solving}/>
+      <PlayerControls
+        index={p.index}
+        length={p.moves.length}
+        playing={p.playing}
+        disabled={s.solving}
+        onSeek={(i) => session.seek(i)}
+        onPrevious={() => session.previous()}
+        onNext={() => { void session.next(); }}
+        onPlay={() => { void session.play(); }}
+        onPause={() => session.pause()}
+        onStop={() => session.stop()}
+      />
       <Range
         label={t('player.jump')}
         value={p.index}

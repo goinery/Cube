@@ -174,7 +174,10 @@ export default function CubeApp({
     >
       <WorkspaceHeader
         puzzle="cube"
-        onSwitch={onSwitch}
+        onSwitch={(next) => {
+          pause();
+          onSwitch(next);
+        }}
         autoSave={s.autoSave}
         onAutoSave={toggleAutoSave}
         onSave={async () => {

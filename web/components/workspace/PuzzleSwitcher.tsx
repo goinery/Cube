@@ -1,8 +1,18 @@
-import { useEffect,useRef,useState } from 'react';
-import { ArrowLeftRight,Box,Check,Pyramid } from 'lucide-react';
+import { Select } from '@base-ui/react/select';
+import { ArrowLeftRight, Box, Check, Pyramid } from 'lucide-react';
 import { useTranslation } from '@/lib/i18n';
 import type { StudioPuzzleId } from '@/puzzles/config';
+
 export type PuzzleType = StudioPuzzleId;
+const options = [
+  ['cube-2', Box, '2 × 2 × 2'],
+  ['cube', Box, '3 × 3 × 3'],
+  ['cube-4', Box, '4 × 4 × 4'],
+  ['cube-5', Box, '5 × 5 × 5'],
+  ['megaminx', Box, 'MEGAMINX'],
+  ['pyraminx', Pyramid, 'PYRAMINX'],
+] as const;
+
 export default function PuzzleSwitcher({
   value,
   onChange,
@@ -13,69 +23,34 @@ export default function PuzzleSwitcher({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false),
-    host = useRef<HTMLDivElement>(null),
-    trigger = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    function outside(e: PointerEvent) {
-      if (!host.current?.contains(e.target as Node)) setOpen(false);
-    }
-    function escape(e: KeyboardEvent) {
-      if (e.key === 'Escape' && open) {
-        setOpen(false);
-        trigger.current?.focus();
-      }
-    }
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', escape);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', escape);
-    };
-  }, [open]);
   return (
-    <div className="puzzle-switcher" ref={host}>
-      <button
-        ref={trigger}
-        className="puzzle-switch-trigger"
-        aria-label={t('app.switch')}
-        aria-expanded={open}
-        disabled={disabled}
-        onClick={() => setOpen(!open)}
-      >
-        <ArrowLeftRight size={17} />
-        <span>{t(`puzzle.${value}`)}</span>
-      </button>
-      {open && (
-        <div className="puzzle-switch-menu" aria-label={t('app.type')}>
-          {(
-            [
-              ['cube-2', 'cube-2', Box, '2 × 2 × 2'],
-              ['cube', 'cube', Box, '3 × 3 × 3'],
-              ['cube-4', 'cube-4', Box, '4 × 4 × 4'],
-              ['cube-5', 'cube-5', Box, '5 × 5 × 5'],
-              ['megaminx', 'megaminx', Box, 'MEGAMINX'],
-              ['pyraminx', 'pyraminx', Pyramid, 'PYRAMINX'],
-            ] as const
-          ).map(([id, title, Icon, subtitle]) => (
-            <button
-              key={id}
-              aria-pressed={value === id}
-              onClick={() => {
-                setOpen(false);
-                if (value !== id) onChange(id);
-              }}
-            >
-              <Icon size={22} />
-              <span>
-                <strong>{t(`puzzle.${title}`)}</strong>
-                <small>{subtitle}</small>
-              </span>
-              {value === id && <Check size={16} />}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <Select.Root<PuzzleType> value={value} disabled={disabled}
+      onValueChange={(next) => { if (next && next !== value) onChange(next); }}>
+      <div className="puzzle-switcher">
+        <Select.Trigger className="puzzle-switch-trigger" aria-label={t('app.switch')}>
+          <ArrowLeftRight size={17} />
+          <Select.Value>{t(`puzzle.${value}`)}</Select.Value>
+        </Select.Trigger>
+      </div>
+      <Select.Portal>
+        <Select.Positioner className="puzzle-switch-positioner" align="start" sideOffset={10}
+          alignItemWithTrigger={false}>
+          <Select.Popup className="puzzle-switch-menu" aria-label={t('app.type')}>
+            <Select.List>
+              {options.map(([id, Icon, subtitle]) => (
+                <Select.Item key={id} value={id} label={t(`puzzle.${id}`)} className="puzzle-switch-option">
+                  <Icon size={22} />
+                  <Select.ItemText>
+                    <strong>{t(`puzzle.${id}`)}</strong>
+                    <small>{subtitle}</small>
+                  </Select.ItemText>
+                  <Select.ItemIndicator render={<Check size={16} />} />
+                </Select.Item>
+              ))}
+            </Select.List>
+          </Select.Popup>
+        </Select.Positioner>
+      </Select.Portal>
+    </Select.Root>
   );
 }

@@ -2,7 +2,10 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-bottom: 13px;
+  min-width: 0;
+  margin: 0 0 13px;
+  border: 0;
+  padding: 0;
 }
 .solver-options > button {
   text-align: left;
@@ -73,7 +76,8 @@
   font-weight: 500;
   font-size: 13px;
 }
-.solver-result p {
+.solver-breakdown {
+  display: block;
   font-size: 11px;
   color: #9f9f9f;
   margin-top: 5px;

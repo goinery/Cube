@@ -25,29 +25,30 @@ export default function FrameRateControl() {
 
   useEffect(() => {
     if (!open) return;
+    const container = host.current!;
     function outside(event: PointerEvent) {
-      if (!host.current?.contains(event.target as Node)) setOpen(false);
+      if (!container.contains(event.target as Node)) setOpen(false);
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
     }
     // Canvas interactions can stop bubbling; dismiss before they receive input.
     document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
+    container.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      container.removeEventListener('keydown', escape);
+    };
   }, [open]);
   useEffect(() => {
     if (open && custom) input.current?.focus();
   }, [open, custom]);
 
   return (
-    <div
-      className="stage-fps-control"
-      ref={host}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape' && open) {
-          event.stopPropagation();
-          setOpen(false);
-          trigger.current?.focus();
-        }
-      }}
-    >
+    <div className="stage-fps-control" ref={host}>
       <button
         ref={trigger}
         type="button"
@@ -63,7 +64,7 @@ export default function FrameRateControl() {
       {open && (
         <div className="fps-settings" id={panelId}>
           <div className="fps-settings-title">{t('app.fpsLimit')}</div>
-          <div className="fps-presets" role="group" aria-label={t('app.fpsLimit')}>
+          <fieldset className="fps-presets" aria-label={t('app.fpsLimit')}>
             {presets.map((value) => (
               <button
                 key={value}
@@ -89,7 +90,7 @@ export default function FrameRateControl() {
             >
               {t('app.fpsCustom')}
             </button>
-          </div>
+          </fieldset>
           {custom && (
             <form
               className="fps-custom"

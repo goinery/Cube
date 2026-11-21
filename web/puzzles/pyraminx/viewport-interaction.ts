@@ -253,8 +253,14 @@ export function createPyraminxInteraction(options: {
       if (a.length() > 5) zoomView(camera, target, b.length() / a.length());
       invalidate();
     } else {
-      touches.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));
-      updateDrag(e);
+      const point = touches.get(e.pointerId)!;
+      if (state.drag) updateDrag(e);
+      else {
+        // The remaining contact continues orbiting after a pinch.
+        rotateView(camera, target, (e.clientX - point.x) * 0.006, (e.clientY - point.y) * 0.006);
+        invalidate();
+      }
+      point.set(e.clientX, e.clientY);
     }
   }
   function end(e: PointerEvent) {

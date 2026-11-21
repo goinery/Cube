@@ -215,6 +215,7 @@ export function createCubeInteraction(options: {
         e.button !== 0 ||
         e.shiftKey;
     if (s.busy && !state.animation?.layerTurn && !orbit) {
+      activePointers.delete(e.pointerId);
       e.stopImmediatePropagation();
       return;
     }
@@ -404,9 +405,22 @@ export function createCubeInteraction(options: {
     e.stopImmediatePropagation();
   }
   function onUp(e: PointerEvent) {
+    if (!activePointers.delete(e.pointerId)) return;
     invalidate();
-    activePointers.delete(e.pointerId);
+    if (pinch) {
+      pinch = activePointers.size >= 2 ? pinchState() : null;
+      if (activePointers.size === 1) {
+        const [id, { x, y }] = activePointers.entries().next().value!;
+        down = { id, x, y, startX: x, startY: y, orbit: true, moved: true, blankTap: false };
+      }
+      return;
+    }
     if (down && down.id !== e.pointerId) return;
+    if (e.type !== 'pointerup') {
+      finishDrag(true);
+      down = null;
+      return;
+    }
     if (state.drag && down?.id === e.pointerId) {
       if (performance.now() - state.drag.time > 90) state.drag.velocity = 0;
       finishDrag();
@@ -458,15 +472,7 @@ export function createCubeInteraction(options: {
       patch({ selected: [] });
     }
     down = null;
-    pinch = null;
   }
-  const cancel = () => {
-    finishDrag(true);
-    down = null;
-    pinch = null;
-    activePointers.clear();
-    invalidate();
-  };
   const doubleClick = (e: MouseEvent) => {
     if (getState().solving || getState().busy) return;
     const hit = hitAt(e as PointerEvent);
@@ -502,10 +508,8 @@ export function createCubeInteraction(options: {
       pointerdown: onDown,
       pointermove: onMove,
       pointerup: onUp,
-      pointercancel: cancel,
-      lostpointercapture: () => {
-        if (activePointers.size) cancel();
-      },
+      pointercancel: onUp,
+      lostpointercapture: onUp,
     },
     true,
   );

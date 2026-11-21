@@ -77,7 +77,8 @@ export default function PuzzleApp({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [session]);
-  const resolved = !session.motion.held && colorSolved(session.def, s.puzzle),
+  const solved = useMemo(() => colorSolved(session.def, s.puzzle), [session, s.puzzle]),
+    resolved = !session.motion.held && solved,
     isMinx = id === 'megaminx';
   const locked =
     s.solving || session.motion.moving || Boolean(s.player?.playing);
@@ -87,7 +88,11 @@ export default function PuzzleApp({
     >
       <WorkspaceHeader
         puzzle={id}
-        onSwitch={onSwitch}
+        onSwitch={(next) => {
+          session.stop();
+          session.cancelSolve();
+          onSwitch(next);
+        }}
         autoSave={s.autoSave}
         onAutoSave={(on) => setAutoSave(session, on)}
         onSave={() => save(session)}

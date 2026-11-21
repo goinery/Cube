@@ -1,8 +1,6 @@
-import { pause as pauseCube } from '@/puzzles/cube/store';
 import { useTranslation } from '@/lib/i18n';
 import { STUDIO_DEFAULTS } from '@/puzzles/config';
-import { stopSessions } from '@/puzzles/engine/session';
-import { lazy,startTransition,Suspense,useEffect,useState } from 'react';
+import { lazy,startTransition,Suspense,useEffect,useRef,useState } from 'react';
 import StudioLoading from '../components/workspace/StudioLoading';
 import type { PuzzleType } from '../components/workspace/PuzzleSwitcher';
 const CubeApp = lazy(() => import('../puzzles/cube/components/CubeApp'));
@@ -27,12 +25,18 @@ export default function WorkspaceApp() {
       return STUDIO_DEFAULTS.activePuzzle;
     }
   });
+  const focusSwitcher = useRef(false);
   useEffect(() => {
     document.title = `AXIS — ${t(`puzzle.${puzzle}`)} · ${t('app.name')}`;
+    if (focusSwitcher.current) {
+      focusSwitcher.current = false;
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLButtonElement>('.puzzle-switch-trigger')?.focus({ preventScroll: true });
+      }
+    }
   }, [puzzle, i18n.language, t]);
   function switchPuzzle(next: PuzzleType) {
-    pauseCube();
-    stopSessions();
+    focusSwitcher.current = true;
     try {
       localStorage.setItem('axis-active-puzzle', next);
     } catch {
