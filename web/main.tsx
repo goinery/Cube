@@ -1,9 +1,10 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { I18nextProvider } from 'react-i18next';
 import WorkspaceApp from './app/WorkspaceApp';
 import './app/globals.css';
 import './puzzles/engine/styles.css';
-import { t } from './lib/i18n';
+import { i18n, t } from './lib/i18n';
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { error: boolean }
@@ -26,6 +27,8 @@ class ErrorBoundary extends React.Component<
 }
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <WorkspaceApp />
+    <I18nextProvider i18n={i18n}>
+      <WorkspaceApp />
+    </I18nextProvider>
   </ErrorBoundary>,
 );

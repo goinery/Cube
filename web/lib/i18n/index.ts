@@ -1,5 +1,5 @@
 import i18n from 'i18next';
-import { initReactI18next,useTranslation } from 'react-i18next';
+import { useTranslation } from 'react-i18next';
 import en from './en.json';
 import zh from './zh-CN.json';
 
@@ -15,15 +15,13 @@ function preferredLanguage(): Locale {
     ? 'en'
     : 'zh-CN';
 }
-void i18n
-  .use(initReactI18next)
-  .init({
-    resources: { en: { translation: en }, 'zh-CN': { translation: zh } },
-    lng: preferredLanguage(),
-    fallbackLng: 'zh-CN',
-    interpolation: { escapeValue: false },
-    initAsync: false,
-  });
+void i18n.init({
+  resources: { en: { translation: en }, 'zh-CN': { translation: zh } },
+  lng: preferredLanguage(),
+  fallbackLng: 'zh-CN',
+  interpolation: { escapeValue: false },
+  initAsync: false,
+});
 if (import.meta.hot) {
   // JSON updates must replace the singleton's resources during fast refresh.
   import.meta.hot.accept(['./en.json', './zh-CN.json'], (modules) => {
