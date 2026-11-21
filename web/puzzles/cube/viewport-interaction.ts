@@ -58,6 +58,7 @@ export function createCubeInteraction(options: {
   camera: T.PerspectiveCamera;
   controls: { target: T.Vector3 };
   hitMeshes: T.Mesh[];
+  projectionHits: T.Mesh[];
   optimizer: RenderOptimizer | null;
   settlements: LayerAnimation[];
   invalidate: () => void;
@@ -76,6 +77,7 @@ export function createCubeInteraction(options: {
     camera,
     controls,
     hitMeshes,
+    projectionHits,
     optimizer,
     settlements,
     invalidate,
@@ -127,21 +129,14 @@ export function createCubeInteraction(options: {
       (-(e.clientY - rect.top) / rect.height) * 2 + 1,
     );
     raycaster.setFromCamera(pointer, camera);
-    const visible = hitMeshes
-      .filter((m) => !getState().settings.minimal || !m.userData.component)
-      .filter(
-        (m) => isHierarchyVisible(m) && (!optimizer || optimizer.isVisible(m)),
-      );
-    return (
-      raycaster.intersectObjects(
-        visible.filter((m) => m.userData.mapping),
-        false,
-      )[0] ??
-      raycaster.intersectObjects(
-        visible.filter((m) => !m.userData.mapping),
-        false,
-      )[0]
+    const projection = raycaster.intersectObjects(projectionHits, false)[0];
+    if (projection) return projection;
+    const minimal = getState().settings.minimal;
+    const visible = hitMeshes.filter(
+      (mesh) => !(minimal && mesh.userData.component) && isHierarchyVisible(mesh) &&
+        (!optimizer || optimizer.isVisible(mesh)),
     );
+    return raycaster.intersectObjects(visible, false)[0];
   }
   function settleLayer(
     axis: number,

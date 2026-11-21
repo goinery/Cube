@@ -1,5 +1,28 @@
 import { Matrix4,Vector3 } from 'three';
-import { FACE,type Face } from './model';
+import { useSyncExternalStore } from 'react';
+import { FACE, FACES, type Face } from './model';
+
+export type FaceAnchors = Partial<Record<Face, { x: number; y: number }>>;
+const initialOverlay = { visible: ['U', 'R', 'F'] as Face[], anchors: {} as FaceAnchors };
+let overlay = initialOverlay;
+const subscribers = new Set<() => void>();
+function subscribe(listener: () => void) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+export function useFaceOverlay() {
+  return useSyncExternalStore(subscribe, () => overlay, () => initialOverlay);
+}
+export function updateFaceOverlay(visible: Face[], anchors: FaceAnchors) {
+  const changedFaces = visible.length !== overlay.visible.length ||
+    visible.some((face, i) => face !== overlay.visible[i]);
+  if (!changedFaces && FACES.every((face) => {
+    const a = anchors[face], b = overlay.anchors[face];
+    return a?.x === b?.x && a?.y === b?.y;
+  })) return;
+  overlay = { visible, anchors };
+  for (const notify of subscribers) notify();
+}
 
 export function projectionTransform(
   face: Face,
@@ -17,6 +40,8 @@ export function projectionTransform(
 }
 
 export function facesProjection(world: Matrix4, face: Face) {
-  const normal = new Vector3(0, 0, 1).transformDirection(world);
-  return normal.dot(new Vector3(...FACE[face].n)) > 0.001;
+  const e = world.elements;
+  const [x, y, z] = FACE[face].n;
+  const facing = e[8] * x + e[9] * y + e[10] * z;
+  return facing > 0 && facing * facing > 1e-6 * (e[8] ** 2 + e[9] ** 2 + e[10] ** 2);
 }

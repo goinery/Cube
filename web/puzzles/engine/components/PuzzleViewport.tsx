@@ -3,7 +3,7 @@ import { finishStudioStartup } from '@/lib/rendering/startup';
 import { fitDistance } from '@/lib/rendering/camera';
 import { i18n,t } from '@/lib/i18n';
 import { PUZZLE_DEFAULTS,STUDIO_DEFAULTS } from '@/puzzles/config';
-import { paintFace } from '@/puzzles/engine/appearance';
+import { faceArtChanged, paintFace, type Appearance } from '@/puzzles/engine/appearance';
 import { buildPuzzle, facePoint } from '@/puzzles/engine/geometry';
 import { createSelectionOutlines } from '@/lib/rendering/selection';
 import { HiddenFaces } from '@/puzzles/engine/hidden-faces';
@@ -57,14 +57,24 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       if (object instanceof T.Mesh && !capSet.has(object))
         mechanics.push(object);
     });
-    const optimizer = createPuzzleOptimizer(def.id, mechanics, caps);
+    const optimizer = createPuzzleOptimizer(renderer, def.id, mechanics, caps);
+    const boundsGroup = (root: T.Group) => {
+      const meshes: T.Mesh[] = [];
+      root.traverse((object) => { if (object instanceof T.Mesh) meshes.push(object); });
+      return { meshes, box: new T.Box3(), dirty: true };
+    };
+    const pieceBounds = model.models.map((piece) => boundsGroup(piece.root));
+    const coreBounds = boundsGroup(model.core);
+    const allBounds = [...pieceBounds, coreBounds];
     attachOptimizer(renderer, scene, key, optimizer);
     const grain = createPlasticGrain(renderer.capabilities.getMaxAnisotropy());
     model.capMaterials.forEach((material) => {
       material.bumpMap = grain;
       material.bumpScale = 0.0006;
     });
-    const textures = new Map<string, T.CanvasTexture>();
+    const faceTiles = def.faces.map((face) => def.tiles.filter((tile) => tile.face === face.id));
+    let paintedAppearance: Appearance | undefined;
+    let paintedResolution = 0;
     let firstFrameReady = false,
       initialArtSettled = false;
     const hiddenMaps = new HiddenFaces(def, model.caps);
@@ -87,7 +97,6 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       orientation: T.Quaternion;
     } | null = null;
     const hitObjects = [
-      ...hiddenMaps.hitMeshes,
       ...model.caps.values(),
       ...model.models.map((m) => m.shell),
     ];
@@ -128,8 +137,11 @@ export default function PuzzleViewport({ session }: { session: Session }) {
             : def.order >= 4
               ? 1024
               : 768;
+      const changed = def.faces.filter((_, i) =>
+        paintedResolution !== res || faceArtChanged(faceTiles[i], paintedAppearance, appearance),
+      );
       void Promise.all(
-        def.faces.map(async (face) => {
+        changed.map(async (face) => {
           const canvas = document.createElement('canvas');
           await paintFace(canvas, def, face.id, appearance, [], res);
           return { face, canvas };
@@ -138,25 +150,27 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         .then((items) => {
           if (disposed || request !== artRequest) return;
           for (const { face, canvas } of items) {
-            const texture = new T.CanvasTexture(canvas);
-            texture.colorSpace = T.SRGBColorSpace;
-            texture.anisotropy = Math.min(
-              renderer.capabilities.getMaxAnisotropy(),
-              8,
-            );
-            const previous = textures.get(face.id);
-            textures.set(face.id, texture);
             const material = model.capMaterials.get(face.id)!;
-            material.color.set('#ffffff');
-            material.map = texture;
-            material.needsUpdate = true;
-            previous?.dispose();
+            if (material.map && res === paintedResolution) {
+              material.map.image = canvas;
+              material.map.needsUpdate = true;
+            } else {
+              material.map?.dispose();
+              const texture = new T.CanvasTexture(canvas);
+              texture.colorSpace = T.SRGBColorSpace;
+              texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+              material.map = texture;
+              material.color.set(0xffffff);
+              material.needsUpdate = true;
+            }
           }
+          paintedAppearance = appearance;
+          paintedResolution = res;
           initialArtSettled = true;
           invalidate();
         })
         .catch(() => {
-          if (!disposed) {
+          if (!disposed && request === artRequest) {
             session.notify('art.failed');
             initialArtSettled = true;
             invalidate();
@@ -194,12 +208,15 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         wasMoving;
       const shapeChanged =
         partsChanged || poseChanged || oldGap !== gap || oldSize !== size;
+      const transformAll = partsChanged || oldGap !== gap || oldSize !== size;
       if (poseChanged) session.motion.writePoses(poses, now);
       if (shapeChanged)
         model.models.forEach((piece, i) => {
           const home = homes[i],
             pose = poses[i],
             radial = radials[i];
+          if (!transformAll && piece.root.quaternion.equals(pose)) return;
+          pieceBounds[i].dirty = true;
           piece.root.quaternion.copy(pose);
           piece.root.position
             .copy(home)
@@ -223,10 +240,12 @@ export default function PuzzleViewport({ session }: { session: Session }) {
             });
         });
       if (partsChanged) {
+        coreBounds.dirty = true;
         model.core.scale.setScalar(1 + inner * 0.18);
         model.core.updateMatrix();
       }
       if (shapeChanged) {
+        hiddenMaps.invalidateTiles();
         boundsDirty = optimizerDirty = true;
         renderer.shadowMap.needsUpdate = true;
       }
@@ -257,12 +276,15 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       if (!boundsDirty) return;
       model.root.updateMatrixWorld();
       modelBounds.makeEmpty();
-      for (const mesh of [...mechanics, ...caps])
-        modelBounds.union(
-          meshBounds
-            .copy(mesh.geometry.boundingBox!)
-            .applyMatrix4(mesh.matrixWorld),
-        );
+      for (const group of allBounds) {
+        if (group.dirty) {
+          group.box.makeEmpty();
+          for (const mesh of group.meshes)
+            group.box.union(meshBounds.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
+          group.dirty = false;
+        }
+        modelBounds.union(group.box);
+      }
       modelBounds.getSize(surface);
       boundsDirty = false;
     }
@@ -270,7 +292,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
     let previousShadowRadius = -1;
     function render(now: number, dt: number) {
       if (disposed) return false;
-      session.motion.tick(now);
+      session.motion.tick(now, dt);
       updateArt();
       const transitioning = layout(now, dt),
         settings = session.state.settings;
@@ -306,15 +328,15 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       }
       if (settings.autoRotate && !cameraDestination && !interactions.active)
         rotateView(camera, target, dt * defaults.camera.autoRotateSpeed, 0);
-      rig.quaternion.slerp(
-        lightRotation(
-          settings.lightAzimuth,
-          settings.lightElevation,
-          settings.lightFollowCamera,
-          camera.quaternion,
-        ),
-        1 - Math.exp(-10 * dt),
+      camera.lookAt(target);
+      camera.updateMatrixWorld();
+      const targetLight = lightRotation(
+        settings.lightAzimuth,
+        settings.lightElevation,
+        settings.lightFollowCamera,
+        camera.quaternion,
       );
+      rig.quaternion.slerp(targetLight, 1 - Math.exp(-10 * dt));
       key.intensity = T.MathUtils.damp(
         key.intensity,
         settings.lightIntensity,
@@ -331,10 +353,9 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       if (!previousLightRotation.equals(rig.quaternion)) {
         previousLightRotation.copy(rig.quaternion);
         rig.updateMatrix();
+        rig.updateMatrixWorld();
         renderer.shadowMap.needsUpdate = true;
       }
-      camera.lookAt(target);
-      camera.updateMatrixWorld();
       updateBounds();
       const box = modelBounds;
       const shadowRadius = Math.max(3, surface.length() / 2 + 0.5);
@@ -349,7 +370,6 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         key.shadow.camera.updateProjectionMatrix();
         renderer.shadowMap.needsUpdate = true;
       }
-      scene.updateMatrixWorld();
       if (optimizerDirty) {
         optimizer.updateBounds();
         optimizerDirty = false;
@@ -361,9 +381,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         session.state.view === 'hidden' && !session.state.presentation,
         dt,
       );
-      const old = session.state.faceAnchors || {};
-      if (JSON.stringify(old) !== JSON.stringify(maps.anchors))
-        session.patch({ faceAnchors: maps.anchors });
+      session.setFaceAnchors(maps.anchors);
       const minimalMoving = minimal.update(settings.minimal, dt);
       renderer.shadowMap.needsUpdate ||= minimal.changed;
       optimizer.prepareCamera(camera);
@@ -374,12 +392,6 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         setReady(true);
       }
       hiddenMaps.render(renderer, camera);
-      const direction = camera.position.clone().sub(target).normalize(),
-        hidden = def.faces
-          .filter((f) => new T.Vector3(...f.normal).dot(direction) < -0.05)
-          .map((f) => f.id);
-      if (hidden.join('|') !== session.state.hiddenFaces.join('|'))
-        session.patch({ hiddenFaces: hidden });
       if (
         session.motion.moving ||
         cameraDestination ||
@@ -388,14 +400,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         minimalMoving ||
         maps.moving ||
         Math.abs(key.intensity - settings.lightIntensity) > 0.001 ||
-        rig.quaternion.angleTo(
-          lightRotation(
-            settings.lightAzimuth,
-            settings.lightElevation,
-            settings.lightFollowCamera,
-            camera.quaternion,
-          ),
-        ) > 0.001
+        rig.quaternion.angleTo(targetLight) > 0.001
       )
         invalidate();
     }
@@ -443,11 +448,12 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       );
       const center = box.getCenter(new T.Vector3()),
         distance = fitDistance(
-          Object.assign(camera.clone(), { up: up.clone() }),
+          camera,
           box,
           direction,
           center,
           occupancy,
+          up,
         ),
         position = center
           .clone()
@@ -516,6 +522,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       target,
       session,
       hitObjects,
+      mappedObjects: hiddenMaps.hitMeshes,
       optimizer,
       invalidate,
       cancelCamera: () => {
@@ -574,10 +581,11 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       selection.dispose();
       optimizer.dispose();
       model.dispose();
-      textures.forEach((texture) => texture.dispose());
+      model.capMaterials.forEach((material) => material.map?.dispose());
       grain.dispose();
       studio.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       session.setCamera({
         fit: () => {},
         reset: () => {},

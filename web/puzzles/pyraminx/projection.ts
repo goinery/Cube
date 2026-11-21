@@ -1,4 +1,5 @@
 import { tx } from '@/lib/i18n';
+import { ProjectionGeometries } from '@/lib/rendering/projection-geometry';
 import * as T from 'three';
 import { FACE_NAMES,FACE_VERTICES } from './model';
 import { normals,vertices } from './geometry';
@@ -18,10 +19,9 @@ export function projectionTransform(face: number, reverse = false) {
     .multiply(FACE_BASES[face].inverse);
 }
 export function facesProjection(world: T.Matrix4, face: number) {
-  return (
-    new T.Vector3(0, 0, 1).transformDirection(world).dot(normals[face]) > 0.001
-  );
+  return tileNormal.setFromMatrixColumn(world, 2).normalize().dot(normals[face]) > 0.001;
 }
+const tileNormal = new T.Vector3();
 type SourceTiles = Map<
   string,
   T.Mesh<T.BufferGeometry, T.MeshPhysicalMaterial>
@@ -33,9 +33,9 @@ export function createHiddenProjections(
   const scene = new T.Scene(),
     hits: T.Mesh[] = [];
   const materials: T.MeshBasicMaterial[] = [];
+  const projections = new ProjectionGeometries();
   const labels = document.createElement('div');
   labels.className = 'projection-labels';
-  labels.setAttribute('aria-label', tx('legacy.m498'));
   const faces = normals.map((_, face) => {
     const group = new T.Group(),
       tiles = new Map<string, T.Mesh>();
@@ -43,30 +43,38 @@ export function createHiddenProjections(
     scene.add(group);
     const label = document.createElement('button');
     label.className = 'projection-label';
-    label.textContent = `${FACE_NAMES[face]} ↗`;
-    label.setAttribute(
-      'aria-label',
-      tx('legacy.m499', { p0: FACE_NAMES[face] }),
-    );
     label.addEventListener('click', () => onFace(face));
     labels.append(label);
     for (const [id, source] of sources) {
       const material = new T.MeshBasicMaterial({
-        side: T.DoubleSide,
         transparent: true,
         opacity: 0,
         depthWrite: false,
       });
       materials.push(material);
-      const tile = new T.Mesh(source.geometry, material);
+      const tile = projections.createMesh(source.geometry, material);
       tile.matrixAutoUpdate = false;
       tile.userData = { ...source.userData, mapping: true };
       group.add(tile);
       tiles.set(id, tile);
       hits.push(tile);
     }
-    return { group, tiles, label, opacity: 0, initialized: false };
+    return {
+      group, tiles, label, transform: projectionTransform(face),
+      opacity: 0, tileOpacity: -1, tilesDirty: true, initialized: false,
+    };
   });
+  function invalidateTiles() {
+    for (const face of faces) face.tilesDirty = true;
+  }
+  function localize() {
+    labels.setAttribute('aria-label', tx('legacy.m498'));
+    faces.forEach(({ label }, index) => {
+      label.textContent = `${FACE_NAMES[index]} ↗`;
+      label.setAttribute('aria-label', tx('legacy.m499', { p0: FACE_NAMES[index] }));
+    });
+  }
+  const emission = new T.Color();
   function update(
     s: State,
     camera: T.PerspectiveCamera,
@@ -163,25 +171,27 @@ export function createHiddenProjections(
       );
       moving ||= group.scale.x !== scale;
       entry.initialized = true;
-      const transform = projectionTransform(face);
-      for (const [id, tile] of tiles) {
-        const source = sources.get(id)!;
-        const material = tile.material as T.MeshBasicMaterial;
-        if (material.map !== source.material.map) {
-          material.map = source.material.map;
-          material.needsUpdate = true;
+      const tileOpacity = 0.92 * entry.opacity * visibility;
+      if (entry.tilesDirty || entry.tileOpacity !== tileOpacity) {
+        for (const [id, tile] of tiles) {
+          const material = tile.material as T.MeshBasicMaterial;
+          if (entry.tilesDirty) {
+            const source = sources.get(id)!;
+            tile.visible = facesProjection(source.matrixWorld, face);
+            if (!tile.visible) continue;
+            if (material.map !== source.material.map) {
+              material.map = source.material.map;
+              material.needsUpdate = true;
+            }
+            material.color.copy(source.material.color).add(
+              emission.copy(source.material.emissive).multiplyScalar(source.material.emissiveIntensity),
+            );
+            tile.matrix.multiplyMatrices(entry.transform, source.matrixWorld);
+          }
+          material.opacity = tileOpacity;
         }
-        material.color
-          .copy(source.material.color)
-          .add(
-            source.material.emissive
-              .clone()
-              .multiplyScalar(source.material.emissiveIntensity),
-          );
-        material.opacity = 0.92 * entry.opacity * visibility;
-        tile.visible = facesProjection(source.matrixWorld, face);
-        if (tile.visible)
-          tile.matrix.multiplyMatrices(transform, source.matrixWorld);
+        entry.tilesDirty = false;
+        entry.tileOpacity = tileOpacity;
       }
       group.updateMatrixWorld(true);
       const top = new T.Vector3(0, radius + 0.2, 0)
@@ -195,8 +205,9 @@ export function createHiddenProjections(
   function dispose() {
     labels.remove();
     materials.forEach((material) => material.dispose());
+    projections.dispose();
     // Geometry and image textures are shared with the physical model.
     scene.clear();
   }
-  return { scene, hits, labels, update, dispose };
+  return { scene, hits, labels, update, localize, invalidateTiles, dispose };
 }

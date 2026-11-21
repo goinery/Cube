@@ -1,4 +1,4 @@
-import { Matrix4,Vector3 } from 'three';
+import { type Box2, Matrix4, Vector3 } from 'three';
 
 /** Conservative low-resolution depth coverage, including unions of caps.
  * A cell is covered only if ALL four corners lie inside an opaque polygon;
@@ -16,7 +16,7 @@ export class OcclusionCoverage {
     this.depth.fill(Infinity);
   }
 
-  add(polygon: Vector3[]) {
+  add(polygon: Vector3[], viewportBounds?: Box2) {
     let minX = Infinity,
       maxX = -Infinity,
       minY = Infinity,
@@ -25,7 +25,12 @@ export class OcclusionCoverage {
       const p = (this.projected[i] ??= new Vector3())
         .copy(polygon[i])
         .applyMatrix4(this.matrix);
-      if (p.z <= -1 || p.z >= 1) return;
+      if (p.z <= -1 || p.z >= 1) {
+        // Crossing a clip plane makes the projected extent unsuitable for binning.
+        viewportBounds?.min.set(0, 0);
+        viewportBounds?.max.set(1, 1);
+        return;
+      }
       p.x = ((p.x + 1) * this.size) / 2;
       p.y = ((p.y + 1) * this.size) / 2;
       minX = Math.min(minX, p.x);
@@ -33,6 +38,8 @@ export class OcclusionCoverage {
       minY = Math.min(minY, p.y);
       maxY = Math.max(maxY, p.y);
     }
+    viewportBounds?.min.set(minX / this.size, minY / this.size);
+    viewportBounds?.max.set(maxX / this.size, maxY / this.size);
     const count = polygon.length;
     const a = this.projected[0],
       b = this.projected[Math.floor(count / 3)],
@@ -48,11 +55,10 @@ export class OcclusionCoverage {
     const zy = (dx * (c.z - a.z) - ex * (b.z - a.z)) / determinant;
     const left = Math.max(0, Math.ceil(minX)),
       right = Math.min(this.size, Math.floor(maxX)) - 1;
-    for (
-      let y = Math.max(0, Math.ceil(minY));
-      y < Math.min(this.size, Math.floor(maxY));
-      y++
-    ) {
+    const bottom = Math.max(0, Math.ceil(minY));
+    const top = Math.min(this.size, Math.floor(maxY));
+    const farOffset = Math.max(0, zx) + Math.max(0, zy) + 1e-7;
+    for (let y = bottom; y < top; y++) {
       let start = left,
         end = right;
       // A convex polygon covers one interval per row. Clip that interval by
@@ -72,15 +78,11 @@ export class OcclusionCoverage {
           end = Math.min(end, Math.floor(p.x + (1e-7 - offset) / nx - 1e-10));
         else if (offset < 1e-7) end = start - 1;
       }
+      const rowDepth = a.z + zy * (y - a.y) + farOffset;
+      const row = y * this.size;
       for (let x = start; x <= end; x++) {
-        const far =
-          a.z +
-          zx * (x - a.x) +
-          zy * (y - a.y) +
-          Math.max(0, zx) +
-          Math.max(0, zy) +
-          1e-7;
-        const index = y * this.size + x;
+        const far = rowDepth + zx * (x - a.x);
+        const index = row + x;
         this.depth[index] = Math.min(this.depth[index], far);
       }
     }

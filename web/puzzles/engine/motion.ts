@@ -32,7 +32,7 @@ interface Alignment {
 export interface MotionDriver {
   step: number;
   count: number;
-  pose: (piece: number) => Quaternion;
+  pose: (piece: number, target?: Quaternion) => Quaternion;
   move: (token: string) => Move;
   ids: (move: Move) => number[];
   conflicts?: (track: Track, move: Move, ids: number[]) => boolean;
@@ -53,7 +53,6 @@ export class TurnCoordinator {
   tracks: Track[] = [];
   private alignments: Alignment[] = [];
   private sequence = 0;
-  private last = 0;
   private waiters = new Set<() => void>();
   readonly driver: MotionDriver;
   constructor(
@@ -69,7 +68,8 @@ export class TurnCoordinator {
         : {
             step: def.step,
             count: def.pieces.length,
-            pose: (i) => def.group.quaternions[state().rotations[i]].clone(),
+            pose: (i, target = new Quaternion()) =>
+              target.copy(def.group.quaternions[state().rotations[i]]),
             move: (token) => moveSpec(def, token),
             ids: (move) =>
               state().rotations.flatMap((r, i) =>
@@ -370,9 +370,7 @@ export class TurnCoordinator {
       this.waiters.clear();
     }
   }
-  tick(now: number) {
-    const dt = this.last ? Math.min((now - this.last) / 1000, 0.05) : 1 / 60;
-    this.last = now;
+  tick(now: number, dt: number) {
     let ended = false;
     this.alignments = this.alignments.filter((a) => {
       if (now >= a.started + a.duration) {
@@ -455,8 +453,10 @@ export class TurnCoordinator {
     return this.localPose(piece, this.tracks, now);
   }
   writePoses(poses: Quaternion[], now: number) {
-    for (let i = 0; i < this.driver.count; i++)
-      poses[i].copy(this.driver.pose(i));
+    for (let i = 0; i < this.driver.count; i++) {
+      const pose = this.driver.pose(i, poses[i]);
+      if (pose !== poses[i]) poses[i].copy(pose);
+    }
     const rotation = new Quaternion(),
       axis = new Vector3();
     for (const alignment of this.alignments) {

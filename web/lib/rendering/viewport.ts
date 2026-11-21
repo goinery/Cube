@@ -165,6 +165,8 @@ export function createStudio(
     rig.add(key, fill, rim);
     scene.add(rig);
   }
+  // Viewports can switch to manual matrix updates after the studio is created.
+  scene.updateMatrixWorld(true);
   return {
     scene,
     camera,
@@ -214,15 +216,18 @@ export function attachOptimizer(
 }
 
 export function createPuzzleOptimizer(
+  renderer: T.WebGLRenderer,
   id: StudioPuzzleId,
   mechanics: T.Mesh[],
   caps: T.Mesh[],
 ) {
   const profile = PUZZLE_DEFAULTS[id].render;
+  const multiDraw = renderer.extensions.has('WEBGL_multi_draw');
   return new RenderOptimizer(mechanics, caps, {
     shadows: profile.shadows,
+    multiDraw,
     occlusion: profile.occlusion === 'coverage' ? 'coverage' : undefined,
-    batchCaps: id !== 'cube' && id !== 'pyraminx',
+    batchCaps: multiDraw && id !== 'cube' && id !== 'pyraminx',
   });
 }
 

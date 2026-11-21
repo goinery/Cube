@@ -4,7 +4,7 @@ import { magneticEase, stepMagnet } from '@/lib/rendering/magnet';
 import { i18n,tx,useLanguage } from '@/lib/i18n';
 import { PUZZLE_DEFAULTS } from '@/puzzles/config';
 import { INITIAL_DIRECTION,INITIAL_UP } from '@/puzzles/pyraminx/camera';
-import { createModel,normals,vertices,quaternions } from '@/puzzles/pyraminx/geometry';
+import { createModel,normals,quaternions,turnAxes } from '@/puzzles/pyraminx/geometry';
 import {
 sameLayer,
 turnsConflict,
@@ -109,8 +109,7 @@ export default memo(function PyraminxViewport() {
           resolve: () => void;
         })
       | null = null;
-    let width = 1,
-      height = 1;
+    let width = 0, height = 0, fitPending = false;
     const displayedSettings = { ...getState().settings };
     const viewWeights = { hidden: 0, six: 0, net: 0 };
     let cameraDestination: {
@@ -120,15 +119,8 @@ export default memo(function PyraminxViewport() {
     } | null = null;
     const canvas = renderer.domElement;
     canvas.setAttribute('aria-label', tx('legacy.m404'));
-    canvas.tabIndex = 0;
     const maps = document.createElement('canvas');
     maps.className = 'pyr-maps';
-    const localizeCanvas = () => {
-      canvas.setAttribute('aria-label', tx('legacy.m404'));
-      maps.setAttribute('aria-label', tx('legacy.m405'));
-    };
-    localizeCanvas();
-    i18n.on('languageChanged', localizeCanvas);
     el.append(canvas, maps);
     const defaults = PUZZLE_DEFAULTS.pyraminx;
     const studio = createStudio(renderer, 'pyraminx');
@@ -143,7 +135,7 @@ export default memo(function PyraminxViewport() {
       if (object instanceof T.Mesh && !object.userData.cap)
         mechanics.push(object);
     });
-    const optimizer = createPuzzleOptimizer('pyraminx', mechanics, [
+    const optimizer = createPuzzleOptimizer(renderer, 'pyraminx', mechanics, [
       ...model.tiles.values(),
     ]);
     attachOptimizer(renderer, scene, key, optimizer);
@@ -169,18 +161,32 @@ export default memo(function PyraminxViewport() {
       maps,
       invalidate,
       () => disposed,
+      projections.invalidateTiles,
     );
     const { updateAppearance, drawMaps } = surface;
+    const localizeCanvas = () => {
+      canvas.setAttribute('aria-label', tx('legacy.m404'));
+      maps.setAttribute('aria-label', tx('legacy.m405'));
+      projections.localize();
+      surface.invalidateMaps();
+      invalidate();
+    };
+    localizeCanvas();
+    i18n.on('languageChanged', localizeCanvas);
     function moveCameraToFit(
       direction: T.Vector3,
       object: T.Object3D = model.root,
       up = camera.up,
       immediate = false,
     ) {
+      fitPending = false;
       if (getState().solving) return;
       // Measure the destination assembly, then restore the displayed pose before
       // the next frame. Fitting must not snap an unfinished disassembly.
-      updateModel(true);
+      const settings = getState().settings;
+      const useDestination = SHAPE_SETTINGS.some((key) => displayedSettings[key] !== settings[key]) ||
+        displayedSettings.showMagnets !== settings.showMagnets;
+      updateModel(useDestination);
       const destinationTarget =
         object === model.root
           ? new T.Vector3()
@@ -190,28 +196,34 @@ export default memo(function PyraminxViewport() {
       destination.position.copy(destinationTarget).add(direction);
       destination.up.copy(up);
       destination.lookAt(destinationTarget);
-      const inverse = destination.quaternion.clone().invert(),
-        tangent = Math.tan(T.MathUtils.degToRad(camera.fov / 2));
+      const view = new T.Matrix4().makeRotationFromQuaternion(destination.quaternion.clone().invert())
+        .multiply(new T.Matrix4().makeTranslation(-destinationTarget.x, -destinationTarget.y, -destinationTarget.z));
+      const tangent = Math.tan(T.MathUtils.degToRad(camera.fov / 2)) * defaults.camera.fitOccupancy;
+      const horizontal = 1 / (tangent * camera.aspect), vertical = 1 / tangent;
+      const meshView = new T.Matrix4(), bounds = new T.Box3(), p = new T.Vector3();
       let distance = 0;
       // Fit the tetrahedron's actual silhouette; its enclosing box has empty
       // corners that would make the assembled puzzle appear unnecessarily small.
-      object.traverse((object) => {
+      function measureMesh(object: T.Object3D) {
         if (!(object instanceof T.Mesh)) return;
+        meshView.multiplyMatrices(view, object.matrixWorld);
+        if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
+        bounds.copy(object.geometry.boundingBox!).applyMatrix4(meshView);
+        const bound = bounds.max.z + Math.max(
+          Math.max(-bounds.min.x, bounds.max.x) * horizontal,
+          Math.max(-bounds.min.y, bounds.max.y) * vertical,
+        );
+        if (bound <= distance) return;
         const positions = object.geometry.getAttribute('position');
-        const p = new T.Vector3();
         for (let i = 0; i < positions.count; i++) {
-          p.fromBufferAttribute(positions, i)
-            .applyMatrix4(object.matrixWorld)
-            .sub(destinationTarget)
-            .applyQuaternion(inverse);
-          distance = Math.max(
-            distance,
-            p.z +
-              Math.abs(p.x) /
-                (tangent * camera.aspect * defaults.camera.fitOccupancy),
-            p.z + Math.abs(p.y) / (tangent * defaults.camera.fitOccupancy),
-          );
+          p.fromBufferAttribute(positions, i).applyMatrix4(meshView);
+          distance = Math.max(distance, p.z + Math.max(Math.abs(p.x) * horizontal, Math.abs(p.y) * vertical));
         }
+      }
+      if (object === model.root)
+        for (const mesh of model.tiles.values()) measureMesh(mesh);
+      object.traverse((part) => {
+        if (object !== model.root || !part.userData.cap) measureMesh(part);
       });
       cameraDestination = {
         target: destinationTarget,
@@ -220,7 +232,7 @@ export default memo(function PyraminxViewport() {
           .addScaledVector(direction, Math.max(0.4, distance)),
         orientation: destination.quaternion.clone(),
       };
-      updateModel();
+      if (useDestination) updateModel();
       if (immediate) {
         transitionView(
           camera,
@@ -304,29 +316,33 @@ export default memo(function PyraminxViewport() {
         ],
         turn,
       )) {
-        rotation.setFromAxisAngle(
-          vertices[visible.axis].clone().normalize(),
-          visible.angle,
-        );
+        rotation.setFromAxisAngle(turnAxes[visible.axis], visible.angle);
         for (let i = 0; i < model.pieces.length; i++)
           if (affects(i, s.puzzle.rotations[i], visible)) {
             applyPartialTurn(
               model.pieces[i].root,
               s.puzzle.rotations[i],
               visible,
+              rotation,
             );
           }
         if (visible.layer === 'base')
           model.core.quaternion.premultiply(rotation);
       }
       model.root.updateMatrixWorld(true);
-      previousModel = destination ? null : { ...s, settings: { ...layout } };
+      if (destination) {
+        previousModel = null;
+        return true;
+      }
+      previousModel = { ...s, settings: { ...layout } };
       previousTurnAngle = turn?.angle ?? 0;
       previousTurnAxis = turn?.axis ?? -1;
       previousTurnLayer = turn?.layer ?? '';
       previousAlignment = progress;
       previousAlignmentPose = alignment;
       surfaceBoundsDirty = true;
+      surface.invalidateMaps();
+      projections.invalidateTiles();
       optimizer.updateBounds();
       return true;
     }
@@ -334,6 +350,7 @@ export default memo(function PyraminxViewport() {
     function render(time: number, dt: number) {
       if (disposed || warming) return false;
       const s = getState();
+      if (fitPending) cameraActions.fit();
       const shapeMoving = updateShapeTransition(
         displayedSettings,
         s.settings,
@@ -472,11 +489,7 @@ export default memo(function PyraminxViewport() {
           renderOverlay(renderer, projections.scene, camera);
         }
       }
-      maps.getContext('2d')!.clearRect(0, 0, width, height);
-      maps.style.display =
-        viewWeights.six + viewWeights.net > 0 ? 'block' : 'none';
-      drawMaps(s, false, viewWeights.six, width, height);
-      drawMaps(s, true, viewWeights.net, width, height);
+      drawMaps(s, viewWeights.six, viewWeights.net, width, height);
       if (!firstFrameReady) {
         firstFrameReady = true;
         finishStudioStartup();
@@ -501,7 +514,7 @@ export default memo(function PyraminxViewport() {
         viewMoving ||
         projectionsMoving ||
         minimalMoving ||
-        s.settings.autoRotate
+        (s.settings.autoRotate && !s.solving && !drag && viewWeights.net < 1)
       )
         invalidate();
     }
@@ -563,6 +576,17 @@ export default memo(function PyraminxViewport() {
     );
     function sync() {
       const s = getState();
+      if (
+        previousState?.puzzle === s.puzzle &&
+        previousState.partials === s.partials &&
+        previousState.settings === s.settings &&
+        previousState.colors === s.colors &&
+        previousState.photos === s.photos &&
+        previousState.selected === s.selected &&
+        previousState.view === s.view &&
+        previousState.presentation === s.presentation &&
+        previousState.solving === s.solving
+      ) return;
       if (previousState && previousState.puzzle !== s.puzzle) {
         for (const a of settlements)
           if (a.move.layer === 'tip') {
@@ -579,7 +603,7 @@ export default memo(function PyraminxViewport() {
         previousState.colors !== s.colors ||
         previousState.photos !== s.photos ||
         previousState.selected !== s.selected ||
-        previousState.settings !== s.settings
+        previousState.settings.roughness !== s.settings.roughness
       )
         updateAppearance(s);
       if (
@@ -595,24 +619,21 @@ export default memo(function PyraminxViewport() {
           (key) => previousState!.settings[key] !== s.settings[key],
         )
       )
-        cameraActions.fit();
+        fitPending = true;
       previousState = s;
       invalidate();
     }
     const unsubscribe = subscribe(sync);
     function resize() {
-      width = Math.max(1, el.clientWidth);
-      height = Math.max(1, el.clientHeight);
+      const nextWidth = Math.max(1, el.clientWidth), nextHeight = Math.max(1, el.clientHeight);
+      if (nextWidth === width && nextHeight === height) return;
+      width = nextWidth;
+      height = nextHeight;
       renderer.setSize(width, height);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      const ratio = Math.min(devicePixelRatio, 2);
-      maps.width = width * ratio;
-      maps.height = height * ratio;
-      maps.style.width = `${width}px`;
-      maps.style.height = `${height}px`;
-      maps.getContext('2d')!.setTransform(ratio, 0, 0, ratio, 0, 0);
-      cameraActions.fit();
+      surface.invalidateMaps();
+      fitPending = true;
       invalidate();
     }
     const observer = new ResizeObserver(resize);
@@ -662,7 +683,6 @@ export default memo(function PyraminxViewport() {
       alignment = null;
     }
     canvas.addEventListener('webglcontextlost', contextLost);
-    model.update(getState());
     camera.position
       .copy(studio.initial.direction)
       .multiplyScalar(defaults.camera.distance);
@@ -670,14 +690,7 @@ export default memo(function PyraminxViewport() {
     moveCameraToFit(INITIAL_DIRECTION, model.root, INITIAL_UP, true);
     sync();
     patch({ ready: false });
-    const warmup = warmRenderer(
-      renderer,
-      scene,
-      camera,
-      optimizer,
-      projections.scene,
-      () => disposed,
-    )
+    const warmup = warmRenderer(renderer, scene, camera, projections.scene)
       .then(() => {
         warming = false;
         if (disposed) return;
@@ -700,6 +713,7 @@ export default memo(function PyraminxViewport() {
       if (animation) animation.resolve(animation.to);
       alignment?.resolve();
       setAnimator(async (a) => a.to);
+      setSettlingReader(() => []);
       setAlignmentAnimator(async () => {});
       setTransitionAnimator(async (change) => change());
       patch({
@@ -719,6 +733,7 @@ export default memo(function PyraminxViewport() {
         surface.dispose();
         studio.dispose();
         renderer.dispose();
+        renderer.forceContextLoss();
       };
       if (warming) void warmup.then(disposeResources);
       else disposeResources();

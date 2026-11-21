@@ -1,5 +1,5 @@
 import { tx,useLanguage } from '@/lib/i18n';
-import { memo,useEffect,useRef,useMemo } from 'react';
+import { memo,useEffect,useRef } from 'react';
 import {
 FACE,
 FACES,
@@ -10,58 +10,60 @@ type Facelet,
 } from '@/puzzles/cube/model';
 import {
 paintSticker,
+needsStickerTexture,
 sameStickerArt,
 type Appearance,
 } from '@/puzzles/cube/appearance';
-import { useCube,selectSticker,cameraActions } from '@/puzzles/cube/store';
+import { useCube,getState,selectSticker,cameraActions } from '@/puzzles/cube/store';
 import { tileRadii } from '@/puzzles/cube/geometry';
-export function StickerTile({
-  item,
-  onSelect,
-  selected = false,
-}: {
-  item: Facelet;
-  onSelect: () => void;
-  selected?: boolean;
-}) {
-  useLanguage();
-  const s = useCube('appearance'),
-    canvas = useRef<HTMLCanvasElement>(null),
+import { useFaceOverlay } from '@/puzzles/cube/projection';
+function StickerImage({ id, angle, appearance }: { id: string; angle: number; appearance: Appearance }) {
+  const canvas = useRef<HTMLCanvasElement>(null),
     painted = useRef<{
       id: string;
       appearance: Appearance;
     } | null>(null);
-  const radii = tileRadii(item.sticker.row, item.sticker.col);
-  const quarter = ((Math.round(item.angle / 90) % 4) + 4) % 4;
-  const borderRadius = radii
-    .map((_, i) => `${radii[(i - quarter + 4) % 4] * 100}%`)
-    .join(' ');
   useEffect(() => {
     if (
-      painted.current?.id === item.sticker.id &&
-      sameStickerArt(painted.current.appearance, s.appearance, item.sticker.id)
+      painted.current?.id === id &&
+      sameStickerArt(painted.current.appearance, appearance, id)
     ) {
-      painted.current.appearance = s.appearance;
+      painted.current.appearance = appearance;
       return;
     }
     let active = true;
     const c = document.createElement('canvas');
-    void paintSticker(c, item.sticker.id, s.appearance, 160).then(() => {
+    void paintSticker(c, id, appearance, 160).then(() => {
       if (active && canvas.current) {
         canvas.current.width = 160;
         canvas.current.height = 160;
         canvas.current.getContext('2d')!.drawImage(c, 0, 0);
-        painted.current = { id: item.sticker.id, appearance: s.appearance };
+        painted.current = { id, appearance };
       }
     });
     return () => {
       active = false;
     };
-  }, [item.sticker.id, s.appearance]);
+  }, [id, appearance]);
+  return <canvas ref={canvas} style={{ transform: `rotate(${angle}deg)` }} />;
+}
+const StickerTile = memo(function StickerTile({ item, appearance, selected }: {
+  item: Facelet;
+  appearance: Appearance;
+  selected: boolean;
+}) {
+  useLanguage();
+  const id = item.sticker.id;
+  const art = appearance.stickers[id];
+  const radii = tileRadii(item.sticker.row, item.sticker.col);
+  const quarter = ((Math.round(item.angle / 90) % 4) + 4) % 4;
+  const borderRadius = radii
+    .map((_, i) => `${radii[(i - quarter + 4) % 4] * 100}%`)
+    .join(' ');
   return (
     <button
       className={`sticker-tile ${selected ? 'selected' : ''}`}
-      style={{ borderRadius }}
+      style={{ borderRadius, backgroundColor: art.color }}
       aria-label={tx('legacy.m201', {
         p0: item.face,
         p1: item.row + 1,
@@ -69,13 +71,13 @@ export function StickerTile({
         p3: item.sticker.id,
       })}
       aria-pressed={selected}
-      onClick={onSelect}
+      onClick={() => selectSticker(id, getState().mode === 'customize')}
     >
-      <canvas ref={canvas} style={{ transform: `rotate(${item.angle}deg)` }} />
+      {needsStickerTexture(id, art) && <StickerImage id={id} angle={item.angle} appearance={appearance} />}
       <span className="tile-index">{item.sticker.id}</span>
     </button>
   );
-}
+});
 const homeFaces = facelets(solved());
 export const FaceGrid = memo(function FaceGrid({
   face,
@@ -87,18 +89,16 @@ export const FaceGrid = memo(function FaceGrid({
   large?: boolean;
 }) {
   useLanguage();
-  const s = useCube('cube', 'selected', 'mode'),
-    map = useMemo(() => (home ? homeFaces : facelets(s.cube)), [s.cube, home]);
+  const s = useCube('cube', 'selected', 'appearance'),
+    map = home ? homeFaces : facelets(s.cube);
   return (
     <div className={`face-grid ${large ? 'large' : ''}`}>
       {map[face].map((item) => (
         <StickerTile
           key={item.row * 3 + item.col}
           item={item}
+          appearance={s.appearance}
           selected={s.selected.includes(item.sticker.id)}
-          onSelect={() =>
-            selectSticker(item.sticker.id, s.mode === 'customize')
-          }
         />
       ))}
     </div>
@@ -106,17 +106,18 @@ export const FaceGrid = memo(function FaceGrid({
 });
 export default memo(function FaceMaps() {
   useLanguage();
-  const s = useCube('view', 'presentation', 'visibleFaces', 'faceAnchors');
+  const s = useCube('view', 'presentation');
+  const { visible, anchors } = useFaceOverlay();
   if (s.view === 'normal' || s.presentation) return null;
   const faces =
     s.view === 'hidden'
-      ? FACES.filter((f) => !s.visibleFaces.includes(f))
+      ? FACES.filter((f) => !visible.includes(f))
       : FACES;
   if (s.view === 'hidden')
     return (
       <div className="projection-labels" aria-label={tx('legacy.m202')}>
         {faces.map((face) => {
-          const a = s.faceAnchors[face];
+          const a = anchors[face];
           return a ? (
             <button
               key={face}
@@ -146,7 +147,7 @@ export default memo(function FaceMaps() {
         {faces.map((face) => (
           <div
             key={face}
-            className={`mini-face face-${face} ${s.visibleFaces.includes(face) ? 'visible-face' : 'hidden-face'}`}
+            className={`mini-face face-${face} ${visible.includes(face) ? 'visible-face' : 'hidden-face'}`}
           >
             <button
               className="face-label"

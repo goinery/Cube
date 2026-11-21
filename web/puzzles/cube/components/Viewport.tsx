@@ -45,6 +45,7 @@ createRenderer,
 createStudio,
 pixelRatio,
 renderOverlay,
+updateShadowQuality,
 } from '@/lib/rendering/viewport';
 import { warmRenderer } from '@/lib/rendering/warmup';
 import { memo,useEffect,useRef,useState } from 'react';
@@ -70,9 +71,9 @@ export default memo(function Viewport() {
     const loop = createFrameLoop(render),
       invalidate = loop.invalidate;
     const defaults = PUZZLE_DEFAULTS.cube;
-    const mobile = matchMedia(
+    const mobileViewport = matchMedia(
       `(max-width: ${STUDIO_DEFAULTS.mobileWidth}px)`,
-    ).matches;
+    );
     const localizeCanvas = () =>
       renderer.domElement.setAttribute('aria-label', tx('legacy.m290'));
     localizeCanvas();
@@ -221,7 +222,7 @@ export default memo(function Viewport() {
     });
     const optimizer = optimizationOff
       ? null
-      : createPuzzleOptimizer('cube', mechanicalMeshes, [...stickers.values()]);
+      : createPuzzleOptimizer(renderer, 'cube', mechanicalMeshes, [...stickers.values()]);
     attachOptimizer(renderer, scene, key, optimizer);
     // Fixed mechanical details keep their local matrices until layout changes.
     scene.traverse((object) => {
@@ -256,11 +257,12 @@ export default memo(function Viewport() {
         }
       }
       if (s.artVersion !== surface.artVersion) void updateArt();
-      if (s.selected !== previousState.selected)
+      if (s.settings.quality !== previousState.settings.quality) applyQuality();
+      if (s.selected !== previousState.selected) {
         optimizer?.invalidateVisibility();
-      if (s.selected !== previousState.selected)
         for (const [id, o] of selectedOutlines)
           o.visible = s.selected.includes(id);
+      }
       if (
         s.cube !== previousState.cube ||
         s.partialTurns !== previousState.partialTurns ||
@@ -293,14 +295,16 @@ export default memo(function Viewport() {
       prepareTurn,
     );
     let boundsDirty = true,
-      optimizerBoundsDirty = true;
-    const updateLayout = createCubeLayout(model);
+      optimizerBoundsDirty = true,
+      poseVersion = 0;
+    const layout = createCubeLayout(model);
     function layoutPieces(explode: number) {
-      const changed = updateLayout(
+      const changed = layout.update(
         explode,
         Boolean(animation || settlements.length || drag || alignment),
       );
       if (changed) {
+        poseVersion++;
         boundsDirty = optimizerBoundsDirty = true;
         renderer.shadowMap.needsUpdate = true;
       }
@@ -335,11 +339,12 @@ export default memo(function Viewport() {
       const box = boundsOf(objects || [...models.values()].map((m) => m.root)),
         target = box.getCenter(new T.Vector3()),
         distance = fitDistance(
-          Object.assign(camera.clone(), { up: up.clone() }),
+          camera,
           box,
           direction,
           target,
           objects?.length === 1 ? 0.9 : occupancy,
+          up,
         );
       targetLookAt = target;
       targetCamera = target
@@ -386,11 +391,22 @@ export default memo(function Viewport() {
       }
       moveCameraToFit(camera.position.clone().sub(controls.target), [mesh]);
     };
+    function applyQuality() {
+      const { quality } = getState().settings;
+      const mobile = mobileViewport.matches;
+      updateShadowQuality(renderer, key, 'cube', quality, mobile);
+      key.shadow.radius = quality === 'low'
+        ? STUDIO_DEFAULTS.shadow.lowRadius
+        : STUDIO_DEFAULTS.shadow.radius;
+      const ratio = pixelRatio(quality, mobile);
+      if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+    }
     let sized = false;
     const resize = () => {
       const w = el.clientWidth,
         h = el.clientHeight;
       if (!w || !h) return;
+      applyQuality();
       renderer.setSize(w, h);
       if (sized) {
         const box = boundsOf([...models.values()].map((m) => m.root));
@@ -424,6 +440,7 @@ export default memo(function Viewport() {
       camera,
       controls,
       hitMeshes,
+      projectionHits: surface.projectionHits,
       optimizer,
       settlements,
       invalidate,
@@ -447,8 +464,7 @@ export default memo(function Viewport() {
         },
       },
     });
-    let lastQuality = '',
-      previousShadowExtent = -1;
+    let previousShadowExtent = -1;
     const surfaceBounds = new T.Box3(),
       capBounds = new T.Box3();
     const surfaceSize = new T.Vector3();
@@ -546,7 +562,7 @@ export default memo(function Viewport() {
         );
         for (const p of s.cube)
           if (a.layers.includes(p.pos[a.axis])) {
-            const root = models.get(p.id)!.root;
+            const root = layout.animatedRoot(p.id);
             root.position.applyQuaternion(turnRotation);
             root.quaternion.premultiply(turnRotation);
             root.updateMatrix();
@@ -559,7 +575,7 @@ export default memo(function Viewport() {
         for (const piece of s.cube) {
           const rotation = a.rotations.get(piece.id);
           if (!rotation) continue;
-          const root = models.get(piece.id)!.root;
+          const root = layout.animatedRoot(piece.id);
           // Local offsets follow a piece even when another layer commits mid-snap.
           localAlignment.copy(rotation).slerp(identityRotation, a.progress);
           inverseOrientation.copy(root.quaternion).invert();
@@ -633,7 +649,7 @@ export default memo(function Viewport() {
         );
         for (const p of s.cube)
           if (layers.includes(p.pos[axis])) {
-            const root = models.get(p.id)!.root;
+            const root = layout.animatedRoot(p.id);
             root.position.applyQuaternion(q);
             root.quaternion.premultiply(q);
             root.updateMatrix();
@@ -683,8 +699,8 @@ export default memo(function Viewport() {
           0,
         );
       controls.update();
-      scene.updateMatrixWorld();
       if (boundsDirty) {
+        model.root.updateMatrixWorld();
         surfaceBounds.makeEmpty();
         for (const mesh of stickers.values())
           surfaceBounds.union(
@@ -718,8 +734,11 @@ export default memo(function Viewport() {
         .set(...STUDIO_DEFAULTS.fill.position)
         .applyQuaternion(studioRotation);
       key.updateMatrix();
+      key.updateMatrixWorld();
       rim.updateMatrix();
+      rim.updateMatrixWorld();
       fill.updateMatrix();
+      fill.updateMatrixWorld();
       rim.intensity =
         (s.settings.lightIntensity * STUDIO_DEFAULTS.rim.intensity) /
         STUDIO_DEFAULTS.key.intensity;
@@ -740,35 +759,10 @@ export default memo(function Viewport() {
       if (shapeChanged || !studioRotation.equals(previousStudioRotation))
         renderer.shadowMap.needsUpdate = true;
       previousStudioRotation.copy(studioRotation);
-      key.shadow.radius =
-        s.settings.quality === 'low'
-          ? STUDIO_DEFAULTS.shadow.lowRadius
-          : STUDIO_DEFAULTS.shadow.radius;
-      surface.updateProjections(s, camera, controls.target, currentExplode);
-      if (lastQuality !== s.settings.quality) {
-        lastQuality = s.settings.quality;
-        const shadowSize =
-          s.settings.quality === 'low'
-            ? defaults.render.lowShadowResolution
-            : s.settings.quality === 'high'
-              ? defaults.render.shadowResolution
-              : mobile
-                ? defaults.render.mobileShadowResolution
-                : defaults.render.shadowResolution;
-        if (key.shadow.mapSize.x !== shadowSize) {
-          key.shadow.mapSize.set(shadowSize, shadowSize);
-          key.shadow.map?.dispose();
-          key.shadow.map = null;
-          renderer.shadowMap.needsUpdate = true;
-        }
-        renderer.setPixelRatio(pixelRatio(s.settings.quality, mobile));
-      }
-      scene.updateMatrixWorld();
-      if (optimizer) {
-        if (optimizerBoundsDirty) {
-          optimizer.updateBounds();
-          optimizerBoundsDirty = false;
-        }
+      surface.updateProjections(s, camera, controls.target, currentExplode, poseVersion);
+      if (optimizer && optimizerBoundsDirty) {
+        optimizer.updateBounds();
+        optimizerBoundsDirty = false;
       }
       const minimalMoving = minimal.update(s.settings.minimal, dt);
       renderer.shadowMap.needsUpdate ||= minimal.changed;
@@ -798,14 +792,7 @@ export default memo(function Viewport() {
     const warmup = updateArt()
       .then(() => {
         if (!disposed)
-          return warmRenderer(
-            renderer,
-            scene,
-            camera,
-            optimizer,
-            mappingScene,
-            () => disposed,
-          );
+          return warmRenderer(renderer, scene, camera, mappingScene);
       })
       .then(() => {
         warming = false;
@@ -848,6 +835,7 @@ export default memo(function Viewport() {
         optimizer?.dispose();
         studio.dispose();
         renderer.dispose();
+        renderer.forceContextLoss();
       };
       if (warming) void warmup.then(disposeResources);
       else disposeResources();

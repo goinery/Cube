@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { createSelectionOutlines } from '@/lib/rendering/selection';
-import { paintSticker,sameStickerArt,type Appearance } from './appearance';
-import { COLORS,FACE,FACES,type Face,type Vec } from './model';
-import { facesProjection,projectionTransform } from './projection';
-import { getState,patch,type AppState } from './store';
+import { ProjectionGeometries } from '@/lib/rendering/projection-geometry';
+import { needsStickerTexture,paintSticker,sameStickerArt,type Appearance } from './appearance';
+import { FACE,FACES,type Face,type Vec } from './model';
+import { facesProjection, projectionTransform, updateFaceOverlay, type FaceAnchors } from './projection';
+import { getState, type AppState } from './store';
 import type { createCubeModel } from './viewport-model';
 const v3 = (v: Vec) => new T.Vector3(...v);
 export function createCubeSurface(
@@ -12,25 +13,34 @@ export function createCubeSurface(
   invalidate: () => void,
   isDisposed: () => boolean,
 ) {
-  const { stickers, hitMeshes, clipMaterials } = model;
+  const { stickers, clipMaterials } = model;
   const textures = new Map<string, T.CanvasTexture>();
   let artVersion = -1;
   const mappingScene = new T.Scene();
+  mappingScene.matrixWorldAutoUpdate = false;
+  const projectionHits: T.Mesh[] = [];
+  const projections = new ProjectionGeometries();
   const ghostMaterials = new Map<string, T.MeshBasicMaterial>();
-  for (const [id] of stickers)
-    ghostMaterials.set(
-      id,
-      new T.MeshBasicMaterial({
-        side: T.DoubleSide,
-        transparent: true,
-        opacity: 0.92,
-      }),
-    );
+  function projectionMaterial(id: string, source: T.Mesh) {
+    let ghost = ghostMaterials.get(id);
+    if (!ghost) {
+      const material = source.material as T.MeshPhysicalMaterial;
+      ghost = new T.MeshBasicMaterial({
+        color: material.color, map: material.map,
+        transparent: true, opacity: 0.92,
+      });
+      ghostMaterials.set(id, ghost);
+    }
+    return ghost;
+  }
   const ghostFaces = new Map<
     Face,
     {
       mesh: T.Group;
       tiles: Map<string, T.Mesh>;
+      visibleTiles: T.Mesh[];
+      poseVersion: number;
+      reverse: boolean;
     }
   >();
   for (const face of FACES) {
@@ -38,15 +48,7 @@ export function createCubeSurface(
       tiles = new Map<string, T.Mesh>();
     mesh.visible = false;
     mappingScene.add(mesh);
-    for (const [id, source] of stickers) {
-      const tile = new T.Mesh(source.geometry, ghostMaterials.get(id));
-      tile.matrixAutoUpdate = false;
-      tile.userData = { ...source.userData, mapping: true, face };
-      mesh.add(tile);
-      tiles.set(id, tile);
-      hitMeshes.push(tile);
-    }
-    ghostFaces.set(face, { mesh, tiles });
+    ghostFaces.set(face, { mesh, tiles, visibleTiles: [], poseVersion: -1, reverse: false });
   }
   const paintedArt = new Map<string, Appearance>();
   async function updateArt() {
@@ -62,7 +64,7 @@ export function createCubeSurface(
         const material = mesh.material as T.MeshPhysicalMaterial;
         const art = s.appearance.stickers[id];
         const wasMapped = Boolean(material.map);
-        if (art.group || art.image || (id === 'U4' && art.color === COLORS.U)) {
+        if (needsStickerTexture(id, art)) {
           const canvas = document.createElement('canvas');
           await paintSticker(canvas, id, s.appearance);
           if (isDisposed() || getState().artVersion !== version) return;
@@ -81,17 +83,17 @@ export function createCubeSurface(
         } else {
           textures.get(id)?.dispose();
           material.map = null;
-          material.color.set(material.map ? '#ffffff' : art.color);
+          material.color.set(art.color);
           textures.delete(id);
         }
         clipMaterials.get(id)?.color.set(art.color);
-        const ghost = ghostMaterials.get(id)!;
-        ghost.map = material.map;
-        ghost.color.copy(material.color);
-        if (wasMapped !== Boolean(material.map)) {
-          ghost.needsUpdate = true;
-          material.needsUpdate = true;
+        const ghost = ghostMaterials.get(id);
+        if (ghost) {
+          ghost.map = material.map;
+          ghost.color.copy(material.color);
+          if (wasMapped !== Boolean(material.map)) ghost.needsUpdate = true;
         }
+        if (wasMapped !== Boolean(material.map)) material.needsUpdate = true;
         paintedArt.set(id, s.appearance);
         invalidate();
       }),
@@ -105,10 +107,13 @@ export function createCubeSurface(
     camera: T.PerspectiveCamera,
     viewTarget: T.Vector3,
     currentExplode: number,
+    poseVersion: number,
   ) {
+    projectionHits.length = 0;
+    if (s.view === 'normal' || s.presentation) return;
     const inner = Math.max(0, currentExplode - 1) * s.settings.internal;
     const direction = camera.position.clone().sub(viewTarget).normalize(),
-      anchors: typeof s.faceAnchors = {},
+      anchors: FaceAnchors = {},
       visible: Face[] = [];
     const centerProjection = new T.Vector3(0, 0, 0).project(camera);
     for (const [face, g] of ghostFaces) {
@@ -169,37 +174,43 @@ export function createCubeSurface(
         Math.min(viewHeight * 0.22, viewHeight * camera.aspect * 0.23) /
         (radius * 2);
       g.mesh.scale.setScalar(scale);
-      const transform = projectionTransform(
-        face,
-        radius,
-        adjusted.dot(direction) > 0,
-      );
-      for (const [id, tile] of g.tiles) {
-        const source = stickers.get(id)!;
-        tile.visible = facesProjection(source.matrixWorld, face);
-        if (tile.visible)
+      const reverse = adjusted.dot(direction) > 0;
+      if (poseVersion !== g.poseVersion || reverse !== g.reverse) {
+        g.poseVersion = poseVersion;
+        g.reverse = reverse;
+        const transform = projectionTransform(face, radius, reverse);
+        for (const tile of g.visibleTiles) tile.visible = false;
+        g.visibleTiles.length = 0;
+        for (const [id, source] of stickers) {
+          if (!facesProjection(source.matrixWorld, face)) continue;
+          let tile = g.tiles.get(id);
+          if (!tile) {
+            tile = projections.createMesh(source.geometry, projectionMaterial(id, source));
+            tile.matrixAutoUpdate = false;
+            tile.userData = { ...source.userData, mapping: true, face };
+            g.mesh.add(tile);
+            g.tiles.set(id, tile);
+          }
+          tile.visible = true;
           tile.matrix.multiplyMatrices(transform, source.matrixWorld);
+          g.visibleTiles.push(tile);
+        }
       }
+      projectionHits.push(...g.visibleTiles);
       g.mesh.updateMatrixWorld(true);
       const top = new T.Vector3(0, radius + 0.2, 0)
           .applyMatrix4(g.mesh.matrixWorld)
-          .project(camera),
-        origin = normal.clone().multiplyScalar(radius).project(camera);
+          .project(camera);
       anchors[face] = {
         x: (top.x + 1) * 50,
         y: (1 - top.y) * 50,
-        fromX: (origin.x + 1) * 50,
-        fromY: (1 - origin.y) * 50,
       };
     }
-    if (
-      visible.join('') !== s.visibleFaces.join('') ||
-      JSON.stringify(anchors) !== JSON.stringify(s.faceAnchors)
-    )
-      patch({ visibleFaces: visible, faceAnchors: anchors });
+    updateFaceOverlay(visible, anchors);
   }
   return {
     mappingScene,
+    projectionHits,
     selectedOutlines,
     updateArt,
     updateProjections,
@@ -210,6 +221,7 @@ export function createCubeSurface(
       selection.dispose();
       textures.forEach((texture) => texture.dispose());
       ghostMaterials.forEach((material) => material.dispose());
+      projections.dispose();
     },
   };
 }

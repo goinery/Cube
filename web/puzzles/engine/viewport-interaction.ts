@@ -12,6 +12,7 @@ export function createPuzzleInteraction(options: {
   target: T.Vector3;
   session: Session;
   hitObjects: T.Mesh[];
+  mappedObjects: T.Mesh[];
   optimizer: RenderOptimizer;
   invalidate: () => void;
   cancelCamera: () => void;
@@ -23,6 +24,7 @@ export function createPuzzleInteraction(options: {
     target,
     session,
     hitObjects,
+    mappedObjects,
     optimizer,
     invalidate,
     cancelCamera,
@@ -66,23 +68,15 @@ export function createPuzzleInteraction(options: {
       (-(y - rect.top) / rect.height) * 2 + 1,
     );
     raycaster.setFromCamera(pointer, camera);
+    const mapped = raycaster.intersectObjects(mappedObjects, false)[0];
+    if (mapped) return mapped;
     const visible = hitObjects.filter((object) => {
       if (session.state.settings.minimal && !object.userData.tile) return false;
       for (let p: T.Object3D | null = object; p; p = p.parent)
         if (!p.visible) return false;
       return optimizer.isVisible(object);
     });
-    return (
-      raycaster.intersectObjects(
-        visible.filter((o) => o.userData.mapping),
-        false,
-      )[0] ??
-      raycaster.intersectObjects(
-        visible.filter((o) => !o.userData.mapping),
-        false,
-      )[0] ??
-      null
-    );
+    return raycaster.intersectObjects(visible, false)[0] ?? null;
   }
   function pinchState() {
     const ps = [...pointers.values()];

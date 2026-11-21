@@ -1,23 +1,28 @@
 import {
-BatchedMesh,
-BufferGeometry,
-Camera,
-DynamicDrawUsage,
-Frustum,
-Group,
-InstancedMesh,
-Matrix4,
-type Material,
-Mesh,
-MeshBasicMaterial,
-Object3D,
-Plane,
-Sphere,
-Vector3,
+  Box2,
+  type BufferGeometry,
+  type Camera,
+  Frustum,
+  Group,
+  Matrix4,
+  type Mesh,
+  MeshBasicMaterial,
+  type Object3D,
+  Plane,
+  Sphere,
+  Vector3,
 } from 'three';
 import { OcclusionCoverage } from './occlusion';
+import {
+  type BatchOptions,
+  type GeometryBatch,
+  type InstanceBatch,
+  buildRenderBatches,
+  updateGeometryBatch,
+  updateInstances,
+} from './render-batches';
 
-interface Source {
+export interface RenderSource {
   mesh: Mesh;
   matrix: Matrix4;
   version: number;
@@ -29,13 +34,11 @@ interface Source {
   center: Vector3;
   halfAxes: Vector3[];
   renderable: boolean;
+  visibleChildren: boolean;
 }
-interface Batch {
-  sources: Source[];
-  draw: InstancedMesh;
-  previous: Source[];
-  versions: number[];
-}
+const visibleToCamera = (source: RenderSource) => source.visible;
+const volumeGridSize = 12;
+
 interface Occluder {
   mesh: Mesh;
   local: Vector3[];
@@ -60,16 +63,12 @@ export class RenderOptimizer {
   readonly group = new Group();
   private readonly main = new Group();
   private readonly shadows = new Group();
-  private readonly sources: Source[] = [];
-  private readonly byMesh = new Map<Mesh, Source>();
-  private readonly batches: Batch[] = [];
-  private readonly capBatches: {
-    draw: BatchedMesh;
-    sources: Source[];
-    versions: number[];
-  }[] = [];
-  private readonly shadowBatches: { sources: Source[]; draw: InstancedMesh }[] =
-    [];
+  private readonly sources: RenderSource[] = [];
+  private readonly byMesh = new Map<Mesh, RenderSource>();
+  private readonly batches: InstanceBatch[];
+  private readonly surfaceBatches: GeometryBatch[];
+  private readonly depthBatches: GeometryBatch[];
+  private readonly shadowBatches: InstanceBatch[];
   private readonly shadowMaterial = new MeshBasicMaterial();
   private readonly occluders: Occluder[] = [];
   private readonly frustum = new Frustum();
@@ -77,6 +76,9 @@ export class RenderOptimizer {
   private readonly eye = new Vector3();
   private readonly behind = new Vector3();
   private readonly volumes: Occluder[] = [];
+  private readonly volumeBins: Occluder[][];
+  private readonly viewportBounds = new Box2();
+  private readonly projectedCenter = new Vector3();
   private readonly coverage = new OcclusionCoverage();
   private perspective = true;
   private readonly volumeCulling: boolean;
@@ -87,14 +89,15 @@ export class RenderOptimizer {
   constructor(
     mechanics: Mesh[],
     private readonly caps: Mesh[],
-    options: { shadows?: boolean; occlusion?: 'coverage'; batchCaps?: boolean } = {},
+    options: BatchOptions & { occlusion?: 'coverage' } = {},
   ) {
     this.volumeCulling = options.occlusion !== 'coverage';
+    this.volumeBins = this.volumeCulling
+      ? Array.from({ length: volumeGridSize ** 2 }, () => [])
+      : [];
     this.group.name = 'Visible mechanical instances';
     this.group.add(this.main, this.shadows);
-    const grouped = new Map<string, Source[]>();
-    const shadowGroups = new Map<BufferGeometry, Source[]>();
-    const geometryCache = new GeometryCache();
+    const cornersByGeometry = new Map<BufferGeometry, Vector3[]>();
     for (const mesh of [...mechanics, ...caps]) {
       if (!mesh.geometry.getAttribute('position').count) {
         mesh.visible = false;
@@ -104,16 +107,20 @@ export class RenderOptimizer {
       if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
       if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
       const bounds = mesh.geometry.boundingBox!;
-      const localBounds = Array.from(
-        { length: 8 },
-        (_, i) =>
-          new Vector3(
-            i & 1 ? bounds.max.x : bounds.min.x,
-            i & 2 ? bounds.max.y : bounds.min.y,
-            i & 4 ? bounds.max.z : bounds.min.z,
-          ),
-      );
-      const source: Source = {
+      let localBounds = cornersByGeometry.get(mesh.geometry);
+      if (!localBounds) {
+        localBounds = Array.from(
+          { length: 8 },
+          (_, i) =>
+            new Vector3(
+              i & 1 ? bounds.max.x : bounds.min.x,
+              i & 2 ? bounds.max.y : bounds.min.y,
+              i & 4 ? bounds.max.z : bounds.min.z,
+            ),
+        );
+        cornersByGeometry.set(mesh.geometry, localBounds);
+      }
+      const source: RenderSource = {
         mesh,
         matrix: new Matrix4(),
         version: 0,
@@ -123,97 +130,33 @@ export class RenderOptimizer {
         localBounds,
         worldBounds: localBounds.map(() => new Vector3()),
         center: new Vector3(),
-        halfAxes: Array.from({ length: 3 }, () => new Vector3()),
+        halfAxes: this.volumeCulling
+          ? [new Vector3(), new Vector3(), new Vector3()]
+          : [],
         renderable: true,
+        visibleChildren: false,
       };
       this.sources.push(source);
       this.byMesh.set(mesh, source);
-      if (mesh.castShadow && options.shadows !== false) {
-        const geometry = geometryCache.get(mesh.geometry);
-        const shadows = shadowGroups.get(geometry) || [];
-        shadows.push(source);
-        shadowGroups.set(geometry, shadows);
-      }
     }
-    for (const mesh of mechanics) {
-      if (!this.byMesh.has(mesh)) continue;
-      // Keep original nodes and transforms for picking and exploded assembly.
-      mesh.layers.set(1);
-      const material = Array.isArray(mesh.material)
-        ? mesh.material
-        : [mesh.material];
-      const key = [
-        geometryCache.get(mesh.geometry).uuid,
-        ...material.map((m) => m.uuid),
-        mesh.castShadow,
-        mesh.receiveShadow,
-      ].join(':');
-      const list = grouped.get(key) || [];
-      list.push(this.byMesh.get(mesh)!);
-      grouped.set(key, list);
-    }
-    for (const sources of grouped.values()) {
-      const source = sources[0].mesh;
-      const make = () => {
-        const mesh = new InstancedMesh(
-          geometryCache.get(source.geometry),
-          source.material,
-          sources.length,
-        );
-        mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-        mesh.castShadow = source.castShadow;
-        mesh.receiveShadow = source.receiveShadow;
-        // Individual instance bounds are culled before submitting this batch.
-        mesh.frustumCulled = false;
-        return mesh;
-      };
-      const draw = make();
+
+    const draws = buildRenderBatches(
+      mechanics,
+      caps,
+      this.sources,
+      this.byMesh,
+      this.shadowMaterial,
+      options,
+    );
+    this.batches = draws.batches;
+    this.surfaceBatches = draws.surfaceBatches;
+    this.shadowBatches = draws.shadowBatches;
+    this.depthBatches = draws.depthBatches;
+    for (const { draw } of [...this.batches, ...this.surfaceBatches])
       this.main.add(draw);
-      this.batches.push({ sources, draw, previous: [], versions: [] });
-    }
-    if (options.batchCaps) {
-      const groups = new Map<Material, Source[]>();
-      for (const cap of caps) {
-        const source = this.byMesh.get(cap);
-        if (!source || Array.isArray(cap.material)) continue;
-        const sources = groups.get(cap.material) ?? [];
-        sources.push(source);
-        groups.set(cap.material, sources);
-      }
-      for (const [material, sources] of groups) {
-        const draw = new BatchedMesh(
-          sources.length,
-          sources.reduce((sum, s) => sum + s.mesh.geometry.attributes.position.count, 0),
-          sources.reduce((sum, s) => sum + (s.mesh.geometry.index?.count ?? 0), 0),
-          material,
-        );
-        draw.frustumCulled = draw.perObjectFrustumCulled = false;
-        draw.sortObjects = false;
-        draw.receiveShadow = sources[0].mesh.receiveShadow;
-        for (const source of sources) {
-          draw.addInstance(draw.addGeometry(source.mesh.geometry));
-          // Retain original nodes for picking and child selection outlines.
-          // The independent depth batches continue to own the shadow pass.
-          source.mesh.layers.set(1);
-        }
-        this.main.add(draw);
-        this.capBatches.push({ draw, sources, versions: [] });
-      }
-    }
-    // All cube components are opaque and cast the same depth-only silhouette.
-    // Colour/photo materials do not need separate shadow submissions.
-    for (const [geometry, sources] of shadowGroups) {
-      const draw = new InstancedMesh(
-        geometry,
-        this.shadowMaterial,
-        sources.length,
-      );
-      draw.instanceMatrix.setUsage(DynamicDrawUsage);
-      draw.castShadow = true;
-      draw.frustumCulled = false;
+    for (const { draw } of [...this.shadowBatches, ...this.depthBatches])
       this.shadows.add(draw);
-      this.shadowBatches.push({ sources, draw });
-    }
+
     for (const mesh of caps) {
       const polygon = mesh.geometry.userData.occluder as number[][] | undefined;
       // Mitred corners can collapse consecutive outline vertices onto one
@@ -267,9 +210,17 @@ export class RenderOptimizer {
       source.worldBounds.forEach((p, i) =>
         p.copy(source.localBounds[i]).applyMatrix4(mesh.matrixWorld),
       );
-      source.center.copy(source.worldBounds[0]).add(source.worldBounds[7]).multiplyScalar(0.5);
-      for (let axis = 0; axis < 3; axis++)
-        source.halfAxes[axis].copy(source.worldBounds[1 << axis]).sub(source.worldBounds[0]).multiplyScalar(0.5);
+      if (this.volumeCulling) {
+        source.center
+          .copy(source.worldBounds[0])
+          .add(source.worldBounds[7])
+          .multiplyScalar(0.5);
+        for (let axis = 0; axis < 3; axis++)
+          source.halfAxes[axis]
+            .copy(source.worldBounds[1 << axis])
+            .sub(source.worldBounds[0])
+            .multiplyScalar(0.5);
+      }
     }
     for (const occluder of this.occluders) {
       const version = this.byMesh.get(occluder.mesh)!.version;
@@ -294,21 +245,15 @@ export class RenderOptimizer {
     this.shadows.visible = true;
     for (const cap of this.caps) cap.visible = false;
     if (camera) this.prepareOcclusion(camera);
-    for (const batch of this.shadowBatches) {
-      let count = 0;
-      for (const source of batch.sources)
-        if (
-          source.active &&
-          source.mesh.castShadow &&
-          (!camera ||
-            (this.frustum.intersectsSphere(source.sphere) &&
-              !this.occluded(source)))
-        )
-          batch.draw.setMatrixAt(count++, source.mesh.matrixWorld);
-      batch.draw.count = count;
-      batch.draw.visible = count > 0;
-      batch.draw.instanceMatrix.needsUpdate = true;
-    }
+    const castsShadow = (source: RenderSource) =>
+      source.active &&
+      source.mesh.castShadow &&
+      (!camera ||
+        (this.frustum.intersectsSphere(source.sphere) &&
+          !this.occluded(source)));
+    for (const batch of this.shadowBatches) updateInstances(batch, castsShadow);
+    for (const batch of this.depthBatches)
+      updateGeometryBatch(batch, castsShadow);
   }
 
   restoreCamera() {
@@ -328,6 +273,10 @@ export class RenderOptimizer {
       ),
     );
     this.volumes.length = 0;
+    const useVolumes = this.perspective && this.volumeCulling;
+    if (useVolumes) {
+      for (const bin of this.volumeBins) bin.length = 0;
+    }
     this.coverage.reset(this.projection);
     for (const volume of this.occluders) {
       if (!this.byMesh.get(volume.mesh)?.active) continue;
@@ -336,8 +285,11 @@ export class RenderOptimizer {
         0.0001
       )
         continue;
-      this.coverage.add(volume.world);
-      if (!this.perspective || !this.volumeCulling) continue;
+      this.coverage.add(
+        volume.world,
+        useVolumes ? this.viewportBounds : undefined,
+      );
+      if (!useVolumes) continue;
       // Halfspaces enclose only the solid cap's shadow cone. Gaps, rounded
       // cutouts, grazing views and partially exposed pieces are never culled.
       const front = volume.planes[0];
@@ -355,19 +307,45 @@ export class RenderOptimizer {
         if (plane.distanceToPoint(this.behind) < 0) plane.negate();
       }
       this.volumes.push(volume);
+      // A cone containing the whole part must also cover its projected centre.
+      const { min, max } = this.viewportBounds;
+      const left = Math.max(0, Math.floor(min.x * volumeGridSize));
+      const right = Math.min(
+        volumeGridSize - 1,
+        Math.floor(max.x * volumeGridSize),
+      );
+      const bottom = Math.max(0, Math.floor(min.y * volumeGridSize));
+      const top = Math.min(
+        volumeGridSize - 1,
+        Math.floor(max.y * volumeGridSize),
+      );
+      for (let y = bottom; y <= top; y++) {
+        for (let x = left; x <= right; x++)
+          this.volumeBins[y * volumeGridSize + x].push(volume);
+      }
     }
   }
 
   prepareCamera(camera: Camera) {
+    // Only the transparent phase of the minimal-view transition needs depth sorting.
+    for (const { draw } of this.surfaceBatches) draw.sortObjects = draw.material.transparent;
     // Material visibility can change without a pose or camera update (minimal
     // mode). Avoid culling hidden mechanics, but preserve visible children.
     for (const source of this.sources) {
       const material = source.mesh.material;
-      const renderable = (Array.isArray(material)
-        ? material.some((m) => m.visible)
-        : material.visible) || source.mesh.children.some((child) => child.visible);
-      if (renderable !== source.renderable) {
+      const visibleChildren = source.mesh.children.some(
+        (child) => child.visible,
+      );
+      const renderable =
+        (Array.isArray(material)
+          ? material.some((m) => m.visible)
+          : material.visible) || visibleChildren;
+      if (
+        renderable !== source.renderable ||
+        visibleChildren !== source.visibleChildren
+      ) {
         source.renderable = renderable;
+        source.visibleChildren = visibleChildren;
         this.cameraDirty = true;
       }
     }
@@ -376,7 +354,7 @@ export class RenderOptimizer {
       this.lastView.equals(camera.matrixWorldInverse) &&
       this.lastProjection.equals(camera.projectionMatrix)
     ) {
-      this.restoreCamera();
+      if (this.shadows.visible) this.restoreCamera();
       return;
     }
     this.cameraDirty = false;
@@ -387,69 +365,49 @@ export class RenderOptimizer {
       source.visible =
         source.active &&
         source.renderable &&
-        (source.mesh.children.some((child) => child.visible) ||
+        (source.visibleChildren ||
           (this.frustum.intersectsSphere(source.sphere) &&
             !this.occluded(source)));
     }
     this.restoreCamera();
-    for (const batch of this.batches) {
-      let count = 0,
-        firstChanged = Infinity,
-        lastChanged = -1;
-      for (const source of batch.sources) {
-        if (!source.visible) continue;
-        if (
-          batch.previous[count] !== source ||
-          batch.versions[count] !== source.version
-        ) {
-          batch.draw.setMatrixAt(count, source.mesh.matrixWorld);
-          firstChanged = Math.min(firstChanged, count);
-          lastChanged = count;
-        }
-        batch.previous[count] = source;
-        batch.versions[count] = source.version;
-        count++;
-      }
-      if (lastChanged >= 0) {
-        batch.draw.instanceMatrix.addUpdateRange(
-          firstChanged * 16,
-          (lastChanged - firstChanged + 1) * 16,
-        );
-        batch.draw.instanceMatrix.needsUpdate = true;
-      }
-      batch.previous.length = count;
-      batch.versions.length = count;
-      batch.draw.count = count;
-      batch.draw.visible = count > 0;
-    }
-    this.updateCapBatches();
+    for (const batch of this.batches) updateInstances(batch, visibleToCamera);
+    for (const batch of this.surfaceBatches)
+      updateGeometryBatch(batch, visibleToCamera);
   }
 
-  private updateCapBatches(warmup = false) {
-    for (const batch of this.capBatches) {
-      for (let i = 0; i < batch.sources.length; i++) {
-        const source = batch.sources[i];
-        batch.draw.setVisibleAt(i, warmup ? source.active : source.visible);
-        if (batch.versions[i] !== source.version) {
-          batch.draw.setMatrixAt(i, source.matrix);
-          batch.versions[i] = source.version;
-        }
-      }
+  private occluded(source: RenderSource) {
+    let candidates = this.volumes;
+    if (candidates.length) {
+      const point = this.projectedCenter
+        .copy(source.center)
+        .applyMatrix4(this.projection);
+      const x = Math.floor((point.x + 1) * 0.5 * volumeGridSize);
+      const y = Math.floor((point.y + 1) * 0.5 * volumeGridSize);
+      if (
+        point.z > -1 &&
+        point.z < 1 &&
+        x >= 0 &&
+        x < volumeGridSize &&
+        y >= 0 &&
+        y < volumeGridSize
+      )
+        candidates = this.volumeBins[y * volumeGridSize + x];
     }
-  }
-
-  private occluded(source: Source) {
-    for (const volume of this.perspective ? this.volumes : []) {
+    for (const volume of candidates) {
       if (volume.mesh === source.mesh) continue;
       let contained = true;
       for (const plane of volume.planes) {
         const distance = plane.distanceToPoint(source.center);
         // Exact minimum over the transformed box, including nonuniform scale
         // and shear. Four dot products replace up to eight corner tests.
-        if (distance <= 0.0001 || distance -
-          Math.abs(plane.normal.dot(source.halfAxes[0])) -
-          Math.abs(plane.normal.dot(source.halfAxes[1])) -
-          Math.abs(plane.normal.dot(source.halfAxes[2])) <= 0.0001) {
+        if (
+          distance <= 0.0001 ||
+          distance -
+            Math.abs(plane.normal.dot(source.halfAxes[0])) -
+            Math.abs(plane.normal.dot(source.halfAxes[1])) -
+            Math.abs(plane.normal.dot(source.halfAxes[2])) <=
+            0.0001
+        ) {
           contained = false;
           break;
         }
@@ -457,29 +415,6 @@ export class RenderOptimizer {
       if (contained) return true;
     }
     return this.coverage.occludes(source.worldBounds);
-  }
-
-  /** Upload every active instance once before interaction, including occluded
-   * mechanisms. The warmup target is offscreen and is never presented. */
-  prepareWarmup() {
-    this.cameraDirty = true;
-    this.main.visible = true;
-    this.shadows.visible = false;
-    for (const cap of this.caps) cap.visible = true;
-    for (const batch of this.batches) {
-      let count = 0;
-      for (const source of batch.sources)
-        if (source.active)
-          batch.draw.setMatrixAt(count++, source.mesh.matrixWorld);
-      batch.draw.count = count;
-      batch.draw.visible = count > 0;
-      // Warmup overwrites the entire buffer, including previously hidden slots.
-      batch.draw.instanceMatrix.clearUpdateRanges();
-      batch.draw.instanceMatrix.needsUpdate = true;
-      batch.previous = [];
-      batch.versions = [];
-    }
-    this.updateCapBatches(true);
   }
 
   isVisible(mesh: Mesh) {
@@ -494,56 +429,17 @@ export class RenderOptimizer {
     return {
       components: this.sources.length,
       visible: this.sources.filter((s) => s.visible).length,
-      batches: this.batches.filter((b) => b.draw.visible).length + this.capBatches.length,
+      batches:
+        this.batches.filter((b) => b.draw.visible).length +
+        this.surfaceBatches.filter((b) => b.draw.visible).length,
     };
   }
 
   dispose() {
     for (const batch of this.batches) batch.draw.dispose();
-    for (const batch of this.capBatches) batch.draw.dispose();
+    for (const batch of this.surfaceBatches) batch.draw.dispose();
     for (const batch of this.shadowBatches) batch.draw.dispose();
+    for (const batch of this.depthBatches) batch.draw.dispose();
     this.shadowMaterial.dispose();
-  }
-}
-
-/** Deduplicate separately constructed but byte-identical centre/core geometry. */
-class GeometryCache {
-  private readonly known = new Map<BufferGeometry, BufferGeometry>();
-  private readonly buckets = new Map<string, BufferGeometry[]>();
-  private arrays(geometry: BufferGeometry) {
-    return [
-      ...Object.keys(geometry.attributes)
-        .sort()
-        .map((key) => geometry.attributes[key]),
-      geometry.index,
-    ].filter((a) => a !== null);
-  }
-  get(geometry: BufferGeometry) {
-    const cached = this.known.get(geometry);
-    if (cached) return cached;
-    const attributes = this.arrays(geometry);
-    let hash = 2166136261;
-    for (const attribute of attributes) {
-      const array = attribute.array;
-      const bytes = new Uint8Array(
-        array.buffer,
-        array.byteOffset,
-        array.byteLength,
-      );
-      for (const value of bytes) hash = Math.imul(hash ^ value, 16777619);
-    }
-    const key = `${JSON.stringify(geometry.groups)}:${Object.keys(geometry.attributes).sort().join(',')}:${attributes.map((a) => `${a.itemSize}/${a.normalized}/${a.array.constructor.name}/${a.array.length}`).join(',')}:${hash}`;
-    const bucket = this.buckets.get(key) || [];
-    const equal = bucket.find((candidate) =>
-      this.arrays(candidate).every((a, i) =>
-        a.array.every((value, j) => value === attributes[i].array[j]),
-      ),
-    );
-    if (!equal) {
-      bucket.push(geometry);
-      this.buckets.set(key, bucket);
-    }
-    this.known.set(geometry, equal || geometry);
-    return equal || geometry;
   }
 }

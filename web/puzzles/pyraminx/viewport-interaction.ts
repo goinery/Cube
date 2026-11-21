@@ -86,20 +86,16 @@ export function createPyraminxInteraction(options: {
     );
     camera.updateMatrixWorld(true);
     raycaster.setFromCamera(pointer, camera);
-    const physical = raycaster
-      .intersectObjects(model.hits, false)
-      .find(
-        (h) =>
-          (!getState().settings.minimal || h.object.userData.cap) &&
-          isHierarchyVisible(h.object) &&
-          optimizer.isVisible(h.object as T.Mesh),
-      );
-    return (
-      physical ??
-      raycaster
-        .intersectObjects(projections.hits, false)
-        .find((h) => h.object.visible && h.object.parent?.visible)
+    const minimal = getState().settings.minimal;
+    const candidates = model.hits.filter((mesh) =>
+      (!minimal || mesh.userData.cap) && isHierarchyVisible(mesh) && optimizer.isVisible(mesh),
     );
+    const physical = raycaster.intersectObjects(candidates, false)[0];
+    if (physical) return physical;
+    if (projections.labels.hidden) return;
+    return raycaster.intersectObjects(
+      projections.hits.filter((mesh) => mesh.visible && mesh.parent?.visible), false,
+    )[0];
   }
   function screen(p: T.Vector3) {
     const v = p.clone().project(camera);

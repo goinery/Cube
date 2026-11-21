@@ -9,6 +9,7 @@ type PuzzleSettings,
 import { useSyncExternalStore } from 'react';
 import { i18n, type Locale } from '@/lib/i18n';
 import type { SolveRequest, SolveResponse } from './solver-types';
+import type { FaceAnchor } from './hidden-faces';
 import { defaultAppearance,type Appearance } from './appearance';
 import {
 apply,
@@ -65,9 +66,7 @@ export interface SessionState {
   motionVersion: number;
   artVersion: number;
   scramble: string;
-  hiddenFaces: string[];
   scrambleState?: { puzzle: PuzzleState; history: string[]; cursor: number };
-  faceAnchors?: Record<string, import('./hidden-faces').FaceAnchor>;
 }
 export function defaultSettings(def: Definition): Settings {
   return createPuzzleSettings(def.id);
@@ -101,7 +100,8 @@ export class Session {
   private previousAutoRotate = false;
   private actionSource: 'manual' | 'undo' | 'redo' = 'manual';
   state: SessionState;
-  private contentSnapshot: Omit<SessionState, 'faceAnchors'>;
+  private faceAnchors: Record<string, FaceAnchor> = {};
+  private readonly anchorListeners = new Set<() => void>();
   camera: {
     fit: () => void;
     reset: () => void;
@@ -133,9 +133,7 @@ export class Session {
       motionVersion: 0,
       artVersion: 0,
       scramble: '',
-      hiddenFaces: ['D', 'L', 'B'],
     };
-    this.contentSnapshot = this.state;
     this.motion = new TurnCoordinator(
       this.def,
       () => this.state.puzzle,
@@ -151,13 +149,24 @@ export class Session {
     };
   };
   getSnapshot = () => this.state;
-  getContentSnapshot = () => this.contentSnapshot;
-  getFaceAnchors = () => this.state.faceAnchors;
+  getFaceAnchors = () => this.faceAnchors;
+  subscribeToFaceAnchors = (listener: () => void) => {
+    this.anchorListeners.add(listener);
+    return () => { this.anchorListeners.delete(listener); };
+  };
+  setFaceAnchors(anchors: Record<string, FaceAnchor>) {
+    if (anchors === this.faceAnchors) return;
+    const faces = Object.keys(anchors);
+    if (faces.length === Object.keys(this.faceAnchors).length && faces.every((face) => {
+      const a = anchors[face], b = this.faceAnchors[face];
+      return b && a.x === b.x && a.y === b.y && a.fromX === b.fromX &&
+        a.fromY === b.fromY && a.opacity === b.opacity;
+    })) return;
+    this.faceAnchors = anchors;
+    this.anchorListeners.forEach((listener) => listener());
+  }
   patch(update: Partial<SessionState>) {
     this.state = { ...this.state, ...update };
-    // Per-frame label positions must not rerender the controls and solve checks.
-    if (Object.keys(update).some((key) => key !== 'faceAnchors'))
-      this.contentSnapshot = this.state;
     this.listeners.forEach((fn) => fn());
   }
   settings(update: Partial<Settings>) {
@@ -493,13 +502,13 @@ export function getSession(id: PuzzleId) {
 export function useSession(session: Session) {
   return useSyncExternalStore(
     session.subscribe,
-    session.getContentSnapshot,
-    session.getContentSnapshot,
+    session.getSnapshot,
+    session.getSnapshot,
   );
 }
 export function useFaceAnchors(session: Session) {
   return useSyncExternalStore(
-    session.subscribe,
+    session.subscribeToFaceAnchors,
     session.getFaceAnchors,
     session.getFaceAnchors,
   );

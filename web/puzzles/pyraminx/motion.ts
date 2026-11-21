@@ -1,6 +1,6 @@
 import { MathUtils,Object3D,Quaternion } from 'three';
 import { affects,type PuzzleState } from './model';
-import { quaternions,vertices } from './geometry';
+import { quaternions,turnAxes } from './geometry';
 import type { PartialTurn } from './store';
 import type { PuzzleSettings as Settings } from '@/puzzles/config';
 
@@ -44,7 +44,7 @@ export function captureAlignment(
   previous?: AlignmentPose | null,
 ): AlignmentPose {
   const worldRotation = new Quaternion().setFromAxisAngle(
-    vertices[partial.axis].clone().normalize(),
+    turnAxes[partial.axis],
     partial.angle,
   );
   return {
@@ -70,16 +70,15 @@ export function captureAlignment(
 const local = new Quaternion(),
   inverse = new Quaternion(),
   world = new Quaternion();
-export function applyPartialTurn(root: Object3D, orientation: number, partial: PartialTurn) {
-  world.setFromAxisAngle(vertices[partial.axis].clone().normalize(), partial.angle);
+export function applyPartialTurn(root: Object3D, orientation: number, partial: PartialTurn, rotation: Quaternion) {
   if (partial.layer === 'tip') {
     // A tip twists on its own bearing, including while its carrier is offset.
     const basis = quaternions[orientation];
-    local.copy(basis).invert().multiply(world).multiply(basis);
+    local.copy(basis).invert().multiply(rotation).multiply(basis);
     root.quaternion.multiply(local);
   } else {
-    root.position.applyQuaternion(world);
-    root.quaternion.premultiply(world);
+    root.position.applyQuaternion(rotation);
+    root.quaternion.premultiply(rotation);
   }
 }
 

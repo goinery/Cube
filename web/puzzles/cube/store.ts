@@ -66,19 +66,9 @@ export interface AppState {
   notice: string;
   solving: boolean;
   solveStatus: string;
-  visibleFaces: Face[];
   presentation: boolean;
   autoSave: boolean;
   ready: boolean;
-  faceAnchors: Record<
-    string,
-    {
-      x: number;
-      y: number;
-      fromX: number;
-      fromY: number;
-    }
-  >;
 }
 let state: AppState = {
   cube: solved(),
@@ -101,11 +91,9 @@ let state: AppState = {
   notice: '',
   solving: false,
   solveStatus: '',
-  visibleFaces: ['U', 'R', 'F'],
   presentation: STUDIO_DEFAULTS.presentation,
   autoSave: STUDIO_DEFAULTS.autoSave,
   ready: false,
-  faceAnchors: {},
 };
 const initial = state,
   listeners = new Set<() => void>();

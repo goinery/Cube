@@ -1,8 +1,13 @@
 import { PUZZLE_DEFAULTS,STUDIO_DEFAULTS } from '@/puzzles/config';
-import { Box3,MathUtils,PerspectiveCamera,Quaternion,Vector3 } from 'three';
+import { Box3,MathUtils,Matrix4,PerspectiveCamera,Quaternion,Vector3 } from 'three';
 
 const depthCenter = new Vector3(),
   depthSize = new Vector3();
+const orbitOffset = new Vector3(),
+  orbitBackward = new Vector3(),
+  orbitRight = new Vector3(),
+  orbitRotation = new Quaternion(),
+  orbitStep = new Quaternion();
 
 /** Keep depth precision when zooming out without separating mating surfaces.
  * The padded sphere also leaves room for contact shadows and auxiliary faces.
@@ -33,15 +38,14 @@ export function rotateView(
   pitch: number,
   roll = 0,
 ) {
-  const offset = camera.position.clone().sub(target);
-  const backward = offset.clone().normalize();
-  const right = camera.up.clone().cross(backward).normalize();
-  const rotation = new Quaternion().setFromAxisAngle(camera.up, -yaw);
-  rotation.multiply(new Quaternion().setFromAxisAngle(right, -pitch));
-  rotation.multiply(new Quaternion().setFromAxisAngle(backward, roll));
-  offset.applyQuaternion(rotation);
-  camera.up.applyQuaternion(rotation).normalize();
-  camera.position.copy(target).add(offset);
+  orbitOffset.copy(camera.position).sub(target);
+  orbitBackward.copy(orbitOffset).normalize();
+  orbitRight.crossVectors(camera.up, orbitBackward).normalize();
+  orbitRotation.setFromAxisAngle(camera.up, -yaw);
+  orbitRotation.multiply(orbitStep.setFromAxisAngle(orbitRight, -pitch));
+  orbitRotation.multiply(orbitStep.setFromAxisAngle(orbitBackward, roll));
+  camera.up.applyQuaternion(orbitRotation).normalize();
+  camera.position.copy(target).add(orbitOffset.applyQuaternion(orbitRotation));
   camera.lookAt(target);
 }
 
@@ -50,9 +54,9 @@ export function zoomView(
   target: Vector3,
   factor: number,
 ) {
-  const offset = camera.position.clone().sub(target);
-  offset.setLength(MathUtils.clamp(offset.length() * factor, 0.08, 100));
-  camera.position.copy(target).add(offset);
+  orbitOffset.copy(camera.position).sub(target);
+  orbitOffset.setLength(MathUtils.clamp(orbitOffset.length() * factor, 0.08, 100));
+  camera.position.copy(target).add(orbitOffset);
 }
 
 export function transitionView(
@@ -124,33 +128,24 @@ export function fitDistance(
   direction: Vector3,
   target: Vector3,
   occupancy = 0.75,
+  up = camera.up,
 ): number {
-  const c = camera.clone(),
-    corners: Vector3[] = [];
-  for (const x of [box.min.x, box.max.x])
-    for (const y of [box.min.y, box.max.y])
-      for (const z of [box.min.z, box.max.z])
-        corners.push(new Vector3(x, y, z));
-  const d = direction.clone().normalize();
-  let low = 0.015,
-    high = 150;
-  for (let i = 0; i < 34; i++) {
-    const distance = (low + high) / 2;
-    c.position.copy(target).addScaledVector(d, distance);
-    c.lookAt(target);
-    c.updateMatrixWorld(true);
-    let fill = 0;
-    for (const corner of corners) {
-      const view = corner.clone().applyMatrix4(c.matrixWorldInverse);
-      if (view.z >= -0.01) {
-        fill = Infinity;
-        break;
-      }
-      const p = corner.clone().project(c);
-      fill = Math.max(fill, Math.abs(p.x), Math.abs(p.y));
-    }
-    if (fill > occupancy) low = distance;
-    else high = distance;
+  const basis = new Matrix4().lookAt(direction, new Vector3(), up).transpose();
+  const corner = new Vector3();
+  const horizontal = camera.projectionMatrix.elements[0] / occupancy;
+  const vertical = camera.projectionMatrix.elements[5] / occupancy;
+  // In camera-aligned coordinates, a corner at z has depth distance - z.
+  // Each side of the frame gives a lower bound on that distance.
+  let distance = 0.015;
+  for (let i = 0; i < 8; i++) {
+    corner.set(
+      i & 1 ? box.max.x : box.min.x,
+      i & 2 ? box.max.y : box.min.y,
+      i & 4 ? box.max.z : box.min.z,
+    ).sub(target).applyMatrix4(basis);
+    distance = Math.max(distance, corner.z + Math.max(
+      0.01, Math.abs(corner.x) * horizontal, Math.abs(corner.y) * vertical,
+    ));
   }
-  return high;
+  return Math.min(distance, 150);
 }
