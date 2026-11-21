@@ -10,3 +10,4 @@ web/.vinext/
 *.tsbuildinfo
 web/.performance/
 .local
+/.cache/
