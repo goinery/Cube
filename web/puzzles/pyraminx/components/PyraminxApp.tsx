@@ -1,5 +1,6 @@
 import { copyText } from '@/lib/workspace/files';
 import SolverPanel from './SolverPanel';
+import MoveHistory from './MoveHistory';
 import ShortcutEditor from '@/components/workspace/ShortcutEditor';
 import CustomizePanel from './CustomizePanel';
 import { MagneticControls, AssemblyControls } from '@/components/workspace/SettingsControls';
@@ -364,13 +365,7 @@ export default function PyraminxApp({
                 <Play size={16} />
               )}
             </button>
-            <div className="pyr-move-list">
-              {s.history.map((move, i) => (
-                <span key={i} className={i < s.cursor ? 'done' : ''}>
-                  {move}
-                </span>
-              ))}
-            </div>
+            <MoveHistory moves={s.history} cursor={s.cursor} />
           </section>
         </WorkspacePanel>
       </div>

@@ -19,6 +19,8 @@ parseAlgorithm,
 solved,
 } from './model';
 import { TurnCoordinator } from './motion';
+import { playbackState, type Player } from './playback';
+export type { Player } from './playback';
 import type {
 Definition,
 Message,
@@ -34,15 +36,6 @@ export interface Preset {
   name: string;
   algorithm: string;
   labelKey?: string;
-}
-export interface Player {
-  kind: 'scramble' | 'algorithm' | 'solution' | 'history';
-  moves: string[];
-  index: number;
-  playing: boolean;
-  base: PuzzleState;
-  historyBase: string[];
-  stages: Stage[];
 }
 export interface SessionState {
   puzzle: PuzzleState;
@@ -349,7 +342,7 @@ export class Session {
     const history = p.kind === 'history' ? this.state.history : p.historyBase.concat(p.moves.slice(0, index));
     this.motion.transition(() =>
       this.patch({
-        puzzle: apply(this.def, p.base, p.moves.slice(0, index)),
+        puzzle: playbackState(this.def, p, index),
         history,
         cursor: p.historyBase.length + index,
         player: { ...p, index, playing: false },

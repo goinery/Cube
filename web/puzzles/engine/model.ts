@@ -169,10 +169,12 @@ export function turn(def: Definition, state: PuzzleState, token: string | Move):
   applyMove(def, rotations, typeof token === 'string' ? moveSpec(def, token) : token);
   return { rotations };
 }
-export function apply(def: Definition, state: PuzzleState, tokens: string[]): PuzzleState {
-  if (!tokens.length) return state;
+export function apply(
+  def: Definition, state: PuzzleState, tokens: string[], start = 0, end = tokens.length,
+): PuzzleState {
+  if (start === end) return state;
   const rotations = state.rotations.slice();
-  for (const token of tokens) applyMove(def, rotations, moveSpec(def, token));
+  for (let i = start; i < end; i++) applyMove(def, rotations, moveSpec(def, tokens[i]));
   return { rotations };
 }
 export function inverseMove(def: Definition, token: string): string {
