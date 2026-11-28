@@ -3,14 +3,16 @@ import { tx } from '@/lib/i18n';
 import type { PuzzleSettings as Settings } from '@/puzzles/config';
 import { watchAutosave as watch,sameFields } from '@/lib/workspace/autosave';
 import { validateBindings } from '@/lib/workspace/keybindings';
+import { createProjectStorage } from '@/lib/workspace/project-storage';
 import { getState,subscribe,patch,notify,pause,interruptSettling,defaultColors,defaultKeys,defaultPresets,defaultPyraminxSettings,type State,type Preset,type PartialTurn } from './store';
-import { apply,solved,parseMove,TURN } from './model';
+import { apply,solved,parseAlgorithm,parseMove,TURN } from './model';
 import { sameLayer,turnsConflict } from './interaction';
 export interface Project {
   version: 1;
   puzzle: 'pyraminx';
   history: string[];
   cursor: number;
+  scramble: string;
   partials: PartialTurn[];
   colors: State['colors'];
   photos: State['photos'];
@@ -22,6 +24,7 @@ export function captureProject(): Project {
   const {
     history,
     cursor,
+    scramble,
     partials,
     colors,
     photos,
@@ -34,6 +37,7 @@ export function captureProject(): Project {
     puzzle: 'pyraminx',
     history,
     cursor,
+    scramble,
     partials,
     colors,
     photos,
@@ -88,12 +92,14 @@ export function validateProject(value: unknown): Project {
     throw new Error(tx('legacy.m520'));
   const colors = defaultColors();
   for (const id of Object.keys(colors)) {
-    if (!/^#[0-9a-f]{6}$/i.test(p.colors?.[id]))
+    if (typeof p.colors?.[id] !== 'string' || !/^#[0-9a-f]{6}$/i.test(p.colors[id]))
       throw new Error(tx('legacy.m521'));
     colors[id] = p.colors[id];
   }
   const photos: State['photos'] = {};
-  for (const [face, photo] of Object.entries(p.photos || {})) {
+  if (p.photos != null && (typeof p.photos !== 'object' || Array.isArray(p.photos)))
+    throw new Error(tx('legacy.m522'));
+  for (const [face, photo] of Object.entries(p.photos ?? {})) {
     if (
       !/^[0-3]$/.test(face) ||
       typeof photo?.src !== 'string' ||
@@ -105,7 +111,8 @@ export function validateProject(value: unknown): Project {
       !finite(photo.rotation, -360, 360)
     )
       throw new Error(tx('legacy.m522'));
-    photos[face] = { ...photo };
+    const { src, scale, x, y, rotation } = photo;
+    photos[face] = { src, scale, x, y, rotation };
   }
   const settings = defaultPyraminxSettings();
   const ranges: Partial<Record<keyof Settings, [number, number]>> = {
@@ -148,6 +155,7 @@ export function validateProject(value: unknown): Project {
     puzzle: 'pyraminx',
     history: [...p.history],
     cursor: p.cursor,
+    scramble: typeof p.scramble === 'string' ? parseAlgorithm(p.scramble).join(' ') : '',
     partials: partials.map((p) => ({ ...p })),
     colors,
     photos,
@@ -156,41 +164,83 @@ export function validateProject(value: unknown): Project {
     keybindings,
   };
 }
-export function importProject(value: unknown) {
+function loadProject(p: Project) {
+  if (getState().busy || getState().solving) throw new Error(tx('legacy.m456'));
   interruptSettling();
-  if (getState().busy || getState().solving) return;
-  const p = validateProject(value);
   pause();
   patch({
-    ...p,
+    history: p.history,
+    cursor: p.cursor,
+    partials: p.partials,
+    colors: p.colors,
+    photos: p.photos,
+    settings: p.settings,
+    presets: p.presets,
+    keybindings: p.keybindings,
     puzzle: apply(solved(), p.history.slice(0, p.cursor)),
     player: null,
     selected: [],
-    scramble: '',
+    scramble: p.scramble,
   });
 }
+export function importProject(value: unknown) {
+  loadProject(validateProject(value));
+}
 const KEY = 'axis-pyraminx-v1';
+const storage = createProjectStorage<Project>('axis-puzzle-studio', 2);
+const projectKey = (auto: boolean) => `pyraminx:${auto ? 'auto' : 'saved'}`;
+const legacyKey = (auto: boolean) => `${KEY}-${auto ? 'autosave' : 'saved'}`;
+const projectFields = ['history', 'cursor', 'scramble', 'partials', 'colors', 'photos', 'settings', 'presets', 'keybindings'] as const;
+function localValue(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+async function writeProject(auto: boolean, project: Project) {
+  const key = projectKey(auto);
+  await storage.write(key, project);
+  try {
+    localStorage.removeItem(`${key}:fallback`);
+    localStorage.removeItem(legacyKey(auto));
+  } catch {}
+}
 let restored = false;
-export function restoreLocal() {
+let saveRevision = 0;
+export async function restoreLocal() {
   if (restored) return;
   restored = true;
+  const autoSave = localValue(`${KEY}-auto`) === 'true';
+  patch({ autoSave });
+  const initial = getState(), revision = saveRevision;
+  const key = projectKey(autoSave);
   try {
-    const autoSave = localStorage.getItem(`${KEY}-auto`) === 'true';
-    const raw = localStorage.getItem(
-      `${KEY}-${autoSave ? 'autosave' : 'saved'}`,
-    );
-    if (raw) importProject(JSON.parse(raw));
-    patch({ autoSave });
+    let stored: Project | undefined;
+    let databaseAvailable = true;
+    try { stored = await storage.read(key); } catch { databaseAvailable = false; }
+    if (
+      revision !== saveRevision ||
+      !sameFields(initial, getState(), [...projectFields, 'player', 'busy', 'solving', 'settling', 'selected'])
+    ) return;
+    const raw = localValue(`${key}:fallback`) ?? (stored ? null : localValue(legacyKey(autoSave)));
+    if (!raw && !stored) {
+      if (!databaseAvailable) notify(tx('legacy.m527'));
+      return;
+    }
+    const project = validateProject(raw ? JSON.parse(raw) : stored);
+    loadProject(project);
+    // The original local copy stays available if migration exceeds the quota.
+    if (raw && databaseAvailable) await writeProject(autoSave, project).catch(() => {});
   } catch {
     notify(tx('legacy.m527'));
   }
 }
-export function saveLocal(auto = false) {
+export async function saveLocal(auto = false) {
+  saveRevision++;
+  const project = captureProject();
   try {
-    localStorage.setItem(
-      `${KEY}-${auto ? 'autosave' : 'saved'}`,
-      JSON.stringify(captureProject()),
-    );
+    try {
+      await writeProject(auto, project);
+    } catch {
+      localStorage.setItem(`${projectKey(auto)}:fallback`, JSON.stringify(project));
+    }
     if (!auto) notify(tx('legacy.m528'));
     return true;
   } catch {
@@ -199,20 +249,21 @@ export function saveLocal(auto = false) {
   }
 }
 export function setAutoSave(on: boolean) {
+  saveRevision++;
+  patch({ autoSave: on });
   try {
     localStorage.setItem(`${KEY}-auto`, String(on));
-    patch({ autoSave: on });
-    if (on) saveLocal(true);
   } catch {
     notify(tx('legacy.m530'));
   }
+  if (on) void saveLocal(true);
 }
 export function watchAutosave() {
   return watch({
     read: getState, subscribe,
-    equal: (a, b) => sameFields(a, b, ['history', 'cursor', 'partials', 'colors', 'photos', 'settings', 'presets', 'keybindings']),
+    equal: (a, b) => sameFields(a, b, projectFields),
     enabled: () => getState().autoSave,
-    ready: () => !getState().busy && !getState().solving,
+    ready: () => !getState().busy && !getState().solving && !getState().settling,
     save: () => saveLocal(true),
     onError: () => notify(tx('legacy.m529')),
   });

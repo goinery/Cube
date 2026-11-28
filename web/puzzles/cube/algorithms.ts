@@ -1,4 +1,5 @@
 import { validatePreset,validatePresets,mergePresets } from '@/lib/workspace/presets';
+import { download } from '@/lib/workspace/files';
 import { builtinLabel,tx } from '@/lib/i18n';
 import { DEFAULT_PRESETS } from '@/puzzles/config';
 import { parseAlgorithm } from './model';
@@ -54,12 +55,5 @@ export function exportAlgorithmFile(presets: AlgorithmPreset[]) {
     version: 1,
     presets: validateAlgorithmPresets(presets),
   };
-  const url = URL.createObjectURL(
-    new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' }),
-  );
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `AXIS-algorithms-${new Date().toISOString().slice(0, 10)}.json`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  download(content, `AXIS-algorithms-${new Date().toISOString().slice(0, 10)}.json`);
 }

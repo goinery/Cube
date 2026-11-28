@@ -73,7 +73,7 @@ export default function PyraminxApp({
     [animated, setAnimated] = useState(true);
   const panel = useWorkspacePanel(s.mode, s.solving, (mode) => patch({ mode }));
   useEffect(() => {
-    restoreLocal();
+    void restoreLocal();
     const cleanup = watchAutosave();
     return () => {
       pause();

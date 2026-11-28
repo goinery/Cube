@@ -24,6 +24,7 @@ export interface Track {
   resolve?: () => void;
   dragTransition?: { started: number; duration: number };
 }
+type Residual = Pick<Track, 'key' | 'axis' | 'pieces' | 'angle'> & { target?: number };
 interface Alignment {
   offsets: Map<number, Quaternion>;
   started: number;
@@ -526,25 +527,31 @@ export class TurnCoordinator {
     this.changed();
     this.resolveSettled();
   }
-  capture() {
-    return this.tracks.map(({ key, axis, pieces, angle }) => ({
-      key,
-      axis,
-      pieces,
-      angle,
-    }));
+  capture(purpose: 'display' | 'project' = 'display'): Residual[] {
+    // Command turns have already been committed to the puzzle and its history.
+    const tracks = purpose === 'project' ? this.tracks.filter((t) => t.mode !== 'command') : this.tracks;
+    return tracks.map(({ key, axis, pieces, mode, angle, target }) => {
+      if (purpose === 'display' || mode === 'held') return { key, axis, pieces, angle };
+      if (mode === 'drag') {
+        target = this.settings().magnetStrength > 0
+          ? Math.round(angle / this.driver.step) * this.driver.step
+          : angle;
+      }
+      const cycle = Math.PI * 2;
+      return { key, axis, pieces, angle: angle % cycle, target: target % cycle };
+    });
   }
-  restore(tracks: ReturnType<TurnCoordinator['capture']>) {
+  restore(tracks: Residual[]) {
     this.clear();
     this.tracks = tracks.map((t) => ({
       ...t,
       id: ++this.sequence,
       from: t.angle,
-      target: t.angle,
+      target: t.target === undefined ? t.angle : t.angle + residual(t.target - t.angle, Math.PI * 2),
       velocity: 0,
-      started: 0,
-      duration: 0,
-      mode: 'held',
+      started: performance.now(),
+      duration: 120 / this.settings().speed,
+      mode: t.target === undefined ? 'held' : 'glide',
     }));
     this.changed();
   }

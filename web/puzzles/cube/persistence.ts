@@ -1,4 +1,6 @@
 import { watchAutosave as watch,sameFields } from '@/lib/workspace/autosave';
+import { createProjectStorage } from '@/lib/workspace/project-storage';
+import { download } from '@/lib/workspace/files';
 import { tx } from '@/lib/i18n';
 import {
 getState,
@@ -8,6 +10,7 @@ setAppearance,
 subscribe,
 notify,
 defaultSettings,
+type AppState,
 type Settings,
 } from './store';
 import { parseAlgorithm,apply,solved,toFaceletString } from './model';
@@ -58,15 +61,19 @@ export function validateProject(value: unknown): Project {
     p.version !== 1 ||
     !Array.isArray(p.history) ||
     p.history.length > 20000 ||
-    p.history.some(
-      (m) => typeof m !== 'string' || parseAlgorithm(m).length !== 1,
-    ) ||
     !Number.isInteger(p.cursor) ||
     p.cursor < 0 ||
     p.cursor > p.history.length
   )
     throw new Error(tx('legacy.m446'));
-  const state = apply(solved(), p.history.slice(0, p.cursor));
+  const history = p.history.map((entry) => {
+    if (typeof entry === 'string') {
+      const moves = parseAlgorithm(entry);
+      if (moves.length === 1) return moves[0];
+    }
+    throw new Error(tx('legacy.m446'));
+  });
+  const state = apply(solved(), history.slice(0, p.cursor));
   if (toFaceletString(state) !== p.facelets) throw new Error(tx('legacy.m447'));
   const a = defaultAppearance();
   if (!p.appearance?.stickers || !p.appearance.groups)
@@ -131,8 +138,11 @@ export function validateProject(value: unknown): Project {
       throw new Error(tx('legacy.m453'));
     a.groups[id] = { ...g, members: [...g.members] };
   }
-  for (const art of Object.values(a.stickers))
-    if (art.group && !a.groups[art.group]) throw new Error(tx('legacy.m454'));
+  for (const [id, art] of Object.entries(a.stickers)) {
+    if (art.group && (!Object.hasOwn(a.groups, art.group) ||
+        !a.groups[art.group].members.includes(id)))
+      throw new Error(tx('legacy.m454'));
+  }
   const limits: Record<string, [number, number]> = {
     explode: [0, 3],
     gap: [0, 0.3],
@@ -190,7 +200,7 @@ export function validateProject(value: unknown): Project {
     version: 1,
     name: 'AXIS / 03',
     savedAt: typeof p.savedAt === 'string' ? p.savedAt : '',
-    history: p.history,
+    history,
     cursor: p.cursor,
     facelets: p.facelets,
     appearance: a,
@@ -198,46 +208,18 @@ export function validateProject(value: unknown): Project {
     partialTurns,
     scramble,
     scrambleCursor:
-      Number.isInteger(p.scrambleCursor) && p.scrambleCursor <= p.history.length
+      Number.isSafeInteger(p.scrambleCursor) && p.scrambleCursor > 0
         ? p.scrambleCursor
         : 0,
   };
 }
-function openDB(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('axis-cube-studio', 1);
-    request.onupgradeneeded = () =>
-      request.result.createObjectStore('projects');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
+const projectStorage = createProjectStorage<Project>('axis-cube-studio', 1);
 export async function saveProject(key = 'saved') {
-  const project = captureProject(),
-    db = await openDB();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction('projects', 'readwrite');
-      tx.objectStore('projects').put(project, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
+  await projectStorage.write(key, captureProject());
 }
 export async function readProject(key = 'saved'): Promise<Project | null> {
-  const db = await openDB();
-  try {
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction('projects', 'readonly'),
-        r = tx.objectStore('projects').get(key);
-      r.onsuccess = () => resolve(r.result ? validateProject(r.result) : null);
-      r.onerror = () => reject(r.error);
-    });
-  } finally {
-    db.close();
-  }
+  const value = await projectStorage.read(key);
+  return value === undefined ? null : validateProject(value);
 }
 export function loadProject(p: Project) {
   if (getState().busy || getState().solving) throw new Error(tx('legacy.m456'));
@@ -252,15 +234,7 @@ export function loadProject(p: Project) {
   });
 }
 export function exportProject() {
-  const blob = new Blob([JSON.stringify(captureProject())], {
-      type: 'application/json',
-    }),
-    url = URL.createObjectURL(blob),
-    a = document.createElement('a');
-  a.href = url;
-  a.download = `AXIS-03-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  download(captureProject(), `AXIS-03-${new Date().toISOString().slice(0, 10)}.json`);
 }
 export async function importProject(file: File) {
   if (file.size > 60 * 1024 * 1024) throw new Error(tx('legacy.m457'));
@@ -288,16 +262,20 @@ function autosaveFailed() {
 export function saveAutosave() {
   return saveProject('autosave').catch(autosaveFailed);
 }
+const projectFields = [
+  'cube', 'history', 'cursor', 'appearance', 'settings', 'partialTurns',
+  'scramble', 'scrambleCursor',
+] as const;
+const sameProject = (a: AppState, b: AppState) => sameFields(a, b, projectFields);
 /** key 为 'autosave' 时取连续状态，'saved' 时取「保存」按钮留下的快照。 */
 export async function restoreProject(key: 'autosave' | 'saved') {
   const s = getState();
   try {
     const p = await readProject(key);
+    const current = getState();
     if (
-      p &&
-      getState().cursor === s.cursor &&
-      getState().artVersion === s.artVersion &&
-      !getState().busy
+      p && sameProject(s, current) && s.autoSave === current.autoSave &&
+      !current.busy && !current.solving
     ) {
       loadProject(p);
       // 快照里没有转动时不提示，避免在复原态下报「已恢复」。
@@ -310,8 +288,8 @@ export async function restoreProject(key: 'autosave' | 'saved') {
 export function watchAutosave() {
   return watch({
     read: getState, subscribe,
-    equal: (a, b) => sameFields(a, b, ['cursor', 'history', 'appearance', 'settings', 'partialTurns', 'scramble', 'scrambleCursor']),
-    enabled: () => true,
+    equal: sameProject,
+    enabled: () => getState().autoSave,
     ready: () => !getState().busy && !getState().solving,
     save: () => saveProject('autosave'),
     onError: autosaveFailed,

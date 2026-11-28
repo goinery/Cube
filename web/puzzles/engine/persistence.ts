@@ -1,8 +1,9 @@
 import { validatePresets } from './presets';
 import { validateBindings } from '@/lib/workspace/keybindings';
 import { watchAutosave,sameFields } from '@/lib/workspace/autosave';
-import { apply,moveSpec,parseAlgorithm,solved } from './model';
-import { defaultAppearance,type Appearance } from './appearance';
+import { createProjectStorage } from '@/lib/workspace/project-storage';
+import { apply,moveSpec,solved } from './model';
+import { defaultAppearance, photoBounds, type Appearance } from './appearance';
 import {
 defaultKeys,
 defaultSettings,
@@ -42,54 +43,18 @@ export function capture(session: Session): Project {
     settings: s.settings,
     keys: s.keys,
     presets: s.presets,
-    residuals: session.motion.capture(),
+    residuals: session.motion.capture('project'),
     scramble: s.scramble,
     scrambleState: s.scrambleState,
   };
 }
-function database(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('axis-puzzle-studio', 2);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains('projects'))
-        request.result.createObjectStore('projects');
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-async function write(key: string, value: Project) {
-  const db = await database();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction('projects', 'readwrite');
-      transaction.objectStore('projects').put(value, key);
-      transaction.oncomplete = () => resolve();
-      transaction.onerror = () => reject(transaction.error);
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } finally {
-    db.close();
-  }
-}
+const storage = createProjectStorage<Project>('axis-puzzle-studio', 2);
 export async function save(session: Session, auto = false) {
-  await write(`${session.def.id}:${auto ? 'auto' : 'saved'}`, capture(session));
+  await storage.write(`${session.def.id}:${auto ? 'auto' : 'saved'}`, capture(session));
   if (!auto) session.notify('project.saved');
 }
-export async function read(session: Session, auto = false) {
-  const db = await database();
-  try {
-    return await new Promise<Project | undefined>((resolve, reject) => {
-      const request = db
-        .transaction('projects')
-        .objectStore('projects')
-        .get(`${session.def.id}:${auto ? 'auto' : 'saved'}`);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-  } finally {
-    db.close();
-  }
+export function read(session: Session, auto = false) {
+  return storage.read(`${session.def.id}:${auto ? 'auto' : 'saved'}`);
 }
 const finite = (x: unknown, min: number, max: number) =>
   typeof x === 'number' && Number.isFinite(x) && x >= min && x <= max;
@@ -104,6 +69,15 @@ export function validate(session: Session, value: unknown): Project {
   if (!value || typeof value !== 'object') return fail();
   const p = value as Project,
     def = session.def;
+  function validMove(token: unknown): boolean {
+    if (typeof token !== 'string') return false;
+    try {
+      moveSpec(def, token);
+      return true;
+    } catch {
+      return false;
+    }
+  }
   if (
     p.schemaVersion !== 2 ||
     p.definitionVersion !== 1 ||
@@ -112,12 +86,11 @@ export function validate(session: Session, value: unknown): Project {
     p.history.length > 200000 ||
     !Number.isInteger(p.cursor) ||
     p.cursor < 0 ||
-    p.cursor > p.history.length
+    p.cursor > p.history.length ||
+    (p.scramble !== undefined && typeof p.scramble !== 'string')
   )
     return fail();
-  for (const token of p.history)
-    if (typeof token !== 'string' || parseAlgorithm(def, token).length !== 1)
-      return fail();
+  if (!p.history.every(validMove)) return fail();
   const expected = apply(def, solved(def), p.history.slice(0, p.cursor));
   if (
     !p.state ||
@@ -133,10 +106,7 @@ export function validate(session: Session, value: unknown): Project {
       !Number.isInteger(snapshot.cursor) ||
       snapshot.cursor < 0 ||
       snapshot.cursor > snapshot.history.length ||
-      snapshot.history.some(
-        (token) =>
-          typeof token !== 'string' || parseAlgorithm(def, token).length !== 1,
-      ) ||
+      !snapshot.history.every(validMove) ||
       JSON.stringify(
         apply(def, solved(def), snapshot.history.slice(0, snapshot.cursor))
           .rotations,
@@ -170,13 +140,13 @@ export function validate(session: Session, value: unknown): Project {
   for (const [id, g] of Object.entries(p.appearance.photos)) {
     if (
       !/^[\w-]{1,80}$/.test(id) ||
-      id !== g.id ||
+      id !== g?.id ||
       !image(g.image) ||
       !Array.isArray(g.members) ||
       !g.members.length ||
       new Set(g.members).size !== g.members.length ||
       g.members.some(
-        (id) => !def.tiles.some((t) => t.id === id && t.face === g.face),
+        (tile) => !def.tiles.some((t) => t.id === tile && t.face === g.face),
       ) ||
       !['fill', 'fit', 'crop'].includes(g.fit)
     )
@@ -202,7 +172,15 @@ export function validate(session: Session, value: unknown): Project {
         !finite(g.frame.h, 0.001, 40))
     )
       return fail();
-    appearance.photos[id] = structuredClone(g);
+    const members = g.members.filter((tile) => appearance.tiles[tile].photo === id);
+    if (members.length) {
+      const photo = structuredClone(g);
+      if (members.length !== photo.members.length) {
+        photo.frame = photoBounds(def, photo);
+        photo.members = members;
+      }
+      appearance.photos[id] = photo;
+    }
   }
   for (const [id, art] of Object.entries(appearance.tiles))
     if (art.photo && !appearance.photos[art.photo]?.members.includes(id))
@@ -246,18 +224,18 @@ export function validate(session: Session, value: unknown): Project {
   settings.quality = p.settings.quality;
   settings.easing = p.settings.easing;
   const keys = validateBindings(p.keys, defaultKeys(def), (action) =>
-    ['undo', 'redo', 'playPause', 'exitPresentation'].includes(action) || parseAlgorithm(def, action).length === 1);
+    ['undo', 'redo', 'playPause', 'exitPresentation'].includes(action) || validMove(action));
   const presets = validatePresets(def, p.presets);
   if (!Array.isArray(p.residuals) || p.residuals.length > 100) return fail();
   for (const r of p.residuals) {
     if (
-      typeof r.key !== 'string' ||
-      parseAlgorithm(def, r.key).length !== 1 ||
+      !validMove(r?.key) ||
       !Array.isArray(r.axis) ||
       r.axis.length !== 3 ||
       r.axis.some((x) => !finite(x, -1, 1)) ||
       Math.abs(Math.hypot(...r.axis) - 1) > 1e-5 ||
       !finite(r.angle, -Math.PI * 2, Math.PI * 2) ||
+      (r.target !== undefined && !finite(r.target, -Math.PI * 2, Math.PI * 2)) ||
       !Array.isArray(r.pieces) ||
       new Set(r.pieces).size !== r.pieces.length ||
       r.pieces.some(
@@ -305,19 +283,21 @@ export function load(session: Session, project: unknown) {
 }
 export { download } from '@/lib/workspace/files';
 const restored = new Set<string>();
+const projectFields = ['puzzle', 'history', 'cursor', 'appearance', 'settings', 'keys', 'presets', 'motionVersion', 'scramble', 'scrambleState'] as const;
 export async function restore(session: Session) {
   if (restored.has(session.def.id)) return;
   restored.add(session.def.id);
-  const initial = session.state.puzzle,
-    appearance = session.state.appearance;
   try {
     const auto = localStorage.getItem(`axis-${session.def.id}-auto`) === 'true';
     session.patch({ autoSave: auto });
+    const initial = session.state;
     const p = await read(session, auto);
     if (
       p &&
-      session.state.puzzle === initial &&
-      session.state.appearance === appearance
+      sameFields(initial, session.state, projectFields) &&
+      initial.autoSave === session.state.autoSave &&
+      initial.player === session.state.player &&
+      !session.state.solving
     )
       load(session, p);
   } catch {
@@ -328,7 +308,7 @@ export function watch(session: Session) {
   return watchAutosave({
     read: () => session.state,
     subscribe: session.subscribe,
-    equal: (a, b) => sameFields(a, b, ['puzzle', 'history', 'cursor', 'appearance', 'settings', 'keys', 'presets', 'motionVersion', 'scramble', 'scrambleState']),
+    equal: (a, b) => sameFields(a, b, projectFields),
     enabled: () => session.state.autoSave,
     ready: () => !session.motion.moving && !session.state.solving,
     save: () => save(session, true),

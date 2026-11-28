@@ -58,7 +58,7 @@ export function formatShortcut(shortcut: string): string {
     )
     .join(' + ');
 }
-export function validateBindings(value: unknown, defaults: Record<string, string>, validAction: (action: string) => boolean = (action) => action in defaults): Record<string, string> {
+export function validateBindings(value: unknown, defaults: Record<string, string>, validAction: (action: string) => boolean = (action) => Object.hasOwn(defaults, action)): Record<string, string> {
   if (value === undefined) return { ...defaults };
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('keys.conflict');
   const result = { ...defaults };

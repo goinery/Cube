@@ -14,37 +14,45 @@ export function watchAutosave<T>(options: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let writing = false;
   let detached = false;
+  let retryOnEdit = false;
   const cancelTimer = () => {
     clearTimeout(timer);
     timer = undefined;
   };
-  const flush = () => {
+  const flush = async (final = false) => {
     cancelTimer();
     if (!dirty || !options.enabled() || writing) return;
-    if (!detached && !options.ready()) return;
+    if (!final && !options.ready()) return;
     dirty = false;
     writing = true;
-    // Invoke synchronously so localStorage can also flush during pagehide.
+    let failed = false;
     try {
-      Promise.resolve(options.save()).catch(options.onError).finally(() => {
-        writing = false;
-        if (detached && dirty) flush();
-        else if (dirty) schedule();
-      });
+      failed = (await options.save()) === false;
     } catch {
-      writing = false;
+      failed = true;
       options.onError();
+    } finally {
+      writing = false;
+      // Keep a failed edit for the next change or lifecycle flush. Repeated
+      // quota failures must not trigger a loop of writes and notifications.
+      retryOnEdit = failed && !dirty;
+      dirty ||= failed;
+      if (dirty && !retryOnEdit) {
+        if (detached || document.hidden) void flush(true);
+        else schedule();
+      }
     }
   };
   const schedule = () => {
-    if (timer === undefined && !writing && dirty && options.enabled() && options.ready())
-      timer = setTimeout(flush, options.delay ?? 600);
+    if (timer === undefined && !writing && dirty && !retryOnEdit && options.enabled() && options.ready())
+      timer = setTimeout(() => void flush(), options.delay ?? 600);
   };
   const unsubscribe = options.subscribe(() => {
     const next = options.read();
     const enabled = options.enabled();
     const changed = enabled && !options.equal(previous, next);
     previous = next;
+    if (changed) retryOnEdit = false;
     dirty = enabled && (dirty || changed);
     if (!dirty) {
       if (timer !== undefined) cancelTimer();
@@ -54,14 +62,15 @@ export function watchAutosave<T>(options: {
     if (timer !== undefined && (changed || !options.ready())) cancelTimer();
     schedule();
   });
-  const hide = () => { if (document.visibilityState === 'hidden') flush(); };
-  window.addEventListener('pagehide', flush);
+  const flushFinal = () => { void flush(true); };
+  const hide = () => { if (document.visibilityState === 'hidden') flushFinal(); };
+  window.addEventListener('pagehide', flushFinal);
   document.addEventListener('visibilitychange', hide);
   return () => {
     unsubscribe();
     detached = true;
-    flush();
-    window.removeEventListener('pagehide', flush);
+    flushFinal();
+    window.removeEventListener('pagehide', flushFinal);
     document.removeEventListener('visibilitychange', hide);
   };
 }
