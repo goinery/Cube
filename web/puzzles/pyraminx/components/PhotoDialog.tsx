@@ -5,6 +5,7 @@ import { FACE_HEIGHT_RATIO,paintPhoto } from '@/puzzles/pyraminx/appearance';
 import { FACE_NAMES } from '@/puzzles/pyraminx/model';
 import { notify,type Photo } from '@/puzzles/pyraminx/store';
 import ImageControls from '@/components/workspace/ImageControls';
+import { loadImage } from '@/lib/workspace/images';
 export default function PhotoDialog({
   photo,
   face,
@@ -27,11 +28,8 @@ export default function PhotoDialog({
   } | null>(null);
   useEffect(() => {
     let active = true;
-    const image = new Image();
-    image.src = draft.src;
-    void image
-      .decode()
-      .then(() => {
+    void loadImage(draft.src)
+      .then((image) => {
         if (active) setPhotoImage(image);
       })
       .catch(() => {

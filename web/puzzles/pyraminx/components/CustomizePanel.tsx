@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Download, Focus, RotateCcw, Upload, X } from 'lucide-react';
 import { tx, useLanguage } from '@/lib/i18n';
 import { importImage } from '@/lib/workspace/images';
@@ -9,10 +9,6 @@ import { FACE_HEIGHT_RATIO } from '../appearance';
 import { FACE_COLORS, FACE_NAMES, PYRAMINX_PALETTES, TILES, PIECES } from '../model';
 import { cameraActions, defaultColors, getState, notify, patch, usePyraminx, type Photo } from '../store';
 import PhotoDialog from './PhotoDialog';
-async function readJSON(file: File) {
-  if (file.size > 12000000) throw new Error(tx('legacy.m299'));
-  return JSON.parse(await file.text());
-}
 function TilePicker() {
   useLanguage();
   const s = usePyraminx();
@@ -65,7 +61,7 @@ function TilePicker() {
 }
 export default function CustomizePanel() {
   useLanguage();
-  const s = usePyraminx(), locked = s.busy || s.solving;
+  const s = usePyraminx(), locked = s.busy || s.solving || s.settling;
   const [color, setColor] = useState(FACE_COLORS[3]),
     [photo, setPhoto] = useState<{
       face: number;
@@ -73,10 +69,37 @@ export default function CustomizePanel() {
     } | null>(null);
   const importInput = useRef<HTMLInputElement>(null),
     photoInput = useRef<HTMLInputElement>(null);
+  const imports = useRef({ project: 0, photo: 0 });
+  useEffect(() => {
+    const requests = imports.current;
+    return () => {
+      requests.project++;
+      requests.photo++;
+    };
+  }, []);
+  async function uploadProject(file: File) {
+    const request = ++imports.current.project;
+    try {
+      if (file.size > 60 * 1024 * 1024) throw new Error(tx('legacy.m457'));
+      const content = await file.text();
+      if (request !== imports.current.project) return;
+      importProject(JSON.parse(content));
+      imports.current.photo++;
+      setPhoto(null);
+      notify(tx('legacy.m400'));
+    } catch (error) {
+      if (request === imports.current.project) notify((error as Error).message);
+    }
+  }
   async function uploadPhoto(file: File) {
-    const face = getState().editFace;
-    try { setPhoto({face, photo: {src: await importImage(file), x: 0, y: 0, scale: 1, rotation: 0}}); }
-    catch (error) { notify((error as Error).message); }
+    const face = getState().editFace, request = ++imports.current.photo;
+    try {
+      const src = await importImage(file);
+      if (request === imports.current.photo)
+        setPhoto({ face, photo: { src, x: 0, y: 0, scale: 1, rotation: 0 } });
+    } catch (error) {
+      if (request === imports.current.photo) notify((error as Error).message);
+    }
   }
   return <>
 
@@ -179,12 +202,13 @@ export default function CustomizePanel() {
                   <button
                     className="wide-button"
                     disabled={s.solving}
-                    onClick={() =>
+                    onClick={() => {
+                      imports.current.photo++;
                       setPhoto({
                         face: s.editFace,
                         photo: s.photos[s.editFace],
-                      })
-                    }
+                      });
+                    }}
                   >
                     {tx('legacy.m176')}
                     <Focus size={16} />
@@ -239,16 +263,7 @@ export default function CustomizePanel() {
         onChange={(e) => {
           const file = e.target.files?.[0];
           e.target.value = '';
-          if (file)
-            void readJSON(file)
-              .then(
-                (value) => {
-                  importProject(value);
-                  notify(tx('legacy.m400'));
-                },
-                (error) => notify((error as Error).message),
-              )
-              .catch((error) => notify((error as Error).message));
+          if (file) void uploadProject(file);
         }}
       />
       <input

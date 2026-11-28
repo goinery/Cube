@@ -1,4 +1,5 @@
 import { tx } from '@/lib/i18n';
+import { loadImage } from '@/lib/workspace/images';
 import * as T from 'three';
 import { createSelectionOutlines } from '@/lib/rendering/selection';
 import { paintPhoto } from './appearance';
@@ -34,9 +35,9 @@ export function createPyraminxSurface(
       const mesh = model.tiles.get(tile.id)!,
         photo = s.photos[tile.face];
       mesh.material.roughness = s.settings.roughness;
-      mesh.material.color.set(photo ? '#ffffff' : s.colors[tile.id]);
       const entry = textures.get(tile.face);
       const map = photo && entry?.src === photo.src ? entry.texture : null;
+      mesh.material.color.set(map ? '#ffffff' : s.colors[tile.id]);
       if (mesh.material.map !== map) {
         mesh.material.map = map;
         mesh.material.needsUpdate = true;
@@ -64,11 +65,8 @@ export function createPyraminxSurface(
       if (pendingPhotos.has(face)) continue;
       const request = { src: photo.src };
       pendingPhotos.set(face, request);
-      const img = new Image();
-      img.src = photo.src;
-      void img
-        .decode()
-        .then(() => {
+      void loadImage(photo.src)
+        .then((img) => {
           if (isDisposed() || pendingPhotos.get(face) !== request) return;
           const currentPhoto = getState().photos[face];
           const c = document.createElement('canvas');
@@ -89,7 +87,6 @@ export function createPyraminxSurface(
         })
         .catch(() => {
           if (!isDisposed() && pendingPhotos.get(face) === request) {
-            pendingPhotos.delete(face);
             notify(tx('legacy.m300'));
           }
         });

@@ -1,5 +1,6 @@
 import { MathUtils } from 'three';
 import type { Definition,TileDefinition,V2 } from './types';
+import { loadImage } from '@/lib/workspace/images';
 export interface ImageTransform {
   scale: number;
   rotation: number;
@@ -61,25 +62,7 @@ export const defaultAppearance = (def: Definition): Appearance => ({
   ),
   photos: {},
 });
-const cache = new Map<string, Promise<HTMLImageElement>>();
-export function imageFor(source: string) {
-  if (!cache.has(source)) {
-    const image = new Image();
-    image.src = source;
-    cache.set(
-      source,
-      image
-        .decode()
-        .then(() => image)
-        .catch((e) => {
-          cache.delete(source);
-          throw e;
-        }),
-    );
-    if (cache.size > 36) cache.delete(cache.keys().next().value!);
-  }
-  return cache.get(source)!;
-}
+export { loadImage as imageFor };
 export function bounds(points: V2[]) {
   let x = Infinity, y = Infinity, right = -Infinity, top = -Infinity;
   for (const [px, py] of points) {
@@ -140,7 +123,7 @@ export async function paintFace(
   await Promise.all(
     Object.values(appearance.photos)
       .filter((p) => p.face === faceId)
-      .map(async (p) => images.set(p.id, { image: await imageFor(p.image), frame: photoBounds(def, p) })),
+      .map(async (p) => images.set(p.id, { image: await loadImage(p.image), frame: photoBounds(def, p) })),
   );
   canvas.width = resolution;
   canvas.height = Math.round((resolution * rect.h) / rect.w);

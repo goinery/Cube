@@ -1,4 +1,6 @@
 import { COLORS,FACES,type Face } from './model';
+import { loadImage } from '@/lib/workspace/images';
+export { loadImage };
 export interface ArtTransform {
   fit: 'fill' | 'fit' | 'crop';
   scale: number;
@@ -56,30 +58,6 @@ export function defaultAppearance(): Appearance {
     ),
     groups: {},
   };
-}
-// Cache in-flight decodes too: a nine-tile photo should decode only once.
-const imageCache = new Map<string, Promise<HTMLImageElement>>();
-const IMAGE_CACHE_LIMIT = 64;
-export function loadImage(src: string): Promise<HTMLImageElement> {
-  const cached = imageCache.get(src);
-  if (cached) {
-    imageCache.delete(src);
-    imageCache.set(src, cached);
-    return cached;
-  }
-  const img = new Image();
-  img.src = src;
-  const pending = img
-    .decode()
-    .then(() => img)
-    .catch((error) => {
-      if (imageCache.get(src) === pending) imageCache.delete(src);
-      throw error;
-    });
-  imageCache.set(src, pending);
-  if (imageCache.size > IMAGE_CACHE_LIMIT)
-    imageCache.delete(imageCache.keys().next().value!);
-  return pending;
 }
 export function sameStickerArt(
   previous: Appearance | undefined,

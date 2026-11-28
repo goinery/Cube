@@ -171,27 +171,34 @@ export default memo(function CustomizePanel() {
     if (!group) return;
     setLoading(true);
     try {
-      const a = { stickers: { ...s.appearance.stickers }, groups: { ...s.appearance.groups } };
+      const tiles: ImageGroup[] = [];
       for (const id of group.members) {
         const c = document.createElement('canvas');
         await paintSticker(c, id, s.appearance, 400);
-        const gid = MathUtils.generateUUID();
-        a.groups[gid] = {
-          id: gid,
+        tiles.push({
+          id: MathUtils.generateUUID(),
           members: [id],
           image: c.toDataURL('image/png'),
           bounds: groupBounds([id]),
           ...defaultTransform(),
-        };
-        a.stickers[id] = {
-          color: a.stickers[id].color,
-          rotation: 0,
-          group: gid,
-        };
+        });
       }
-      delete a.groups[group.id];
-      setAppearance(a);
+      const current = getState();
+      if (
+        current.solving || current.appearance.groups[group.id] !== group ||
+        group.members.some((id) => current.appearance.stickers[id] !== s.appearance.stickers[id])
+      ) return;
+      const next = removeFromGroups(current.appearance, group.members);
+      for (const tile of tiles) {
+        const sticker = next.stickers[tile.members[0]];
+        next.groups[tile.id] = tile;
+        sticker.group = tile.id;
+        sticker.rotation = 0;
+      }
+      setAppearance(next);
       notify(tx('legacy.m157', { p0: group.members.length }));
+    } catch {
+      notify(tx('art.failed'));
     } finally {
       setLoading(false);
     }
