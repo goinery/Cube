@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/workspace/files';
 import PlayerControls,{ MoveTrack } from '@/components/workspace/PlayerControls';
 import { tx,useLanguage } from '@/lib/i18n';
 import { memo,useState } from 'react';
@@ -85,7 +86,7 @@ export default memo(function Player() {
       )}
       <MoveTrack moves={p.moves} index={p.index} onSeek={(i) => { void seek(i); }} disabled={s.busy || s.solving}/>
       <PlayerControls index={p.index} length={p.moves.length} playing={p.playing} busy={s.busy} disabled={s.solving} onSeek={(i) => {void seek(i);}} onPrevious={() => {void playerPrevious();}} onNext={() => {pause();void playerNext();}} onPlay={() => {if(p.index === p.moves.length) void seek(0).then(() => play()); else void play();}} onPause={pause}
-        onCopy={() => {void navigator.clipboard.writeText(p.moves.join(' ')).then(() => notify(tx('common.copied')), () => notify(tx('common.error')));}}/>
+        onCopy={() => {void copyText(p.moves.join(' ')).then(() => notify(tx('common.copied')), () => notify(tx('common.error')));}}/>
       <Range
         label={tx('legacy.m255')}
         value={s.settings.speed}

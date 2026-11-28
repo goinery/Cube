@@ -1,3 +1,4 @@
+import { MathUtils } from 'three';
 import ImageControls from '@/components/workspace/ImageControls';
 import PalettePresets from '@/components/workspace/PalettePresets';
 import { useEffect,useMemo,useRef,useState } from 'react';
@@ -252,7 +253,7 @@ export default function CustomizePanel({ session }: { session: Session }) {
     try {
       const image = await importImage(file);
       setDraft({
-        id: crypto.randomUUID(),
+        id: MathUtils.generateUUID(),
         face: [...faces][0],
         image,
         members: [...s.selected],

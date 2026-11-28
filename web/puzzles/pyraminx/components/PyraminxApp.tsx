@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/workspace/files';
 import SolverPanel from './SolverPanel';
 import ShortcutEditor from '@/components/workspace/ShortcutEditor';
 import CustomizePanel from './CustomizePanel';
@@ -222,7 +223,7 @@ export default function PyraminxApp({
                   <button
                     aria-label={tx('legacy.m090')}
                     onClick={() =>
-                      void navigator.clipboard.writeText(s.scramble).then(
+                      void copyText(s.scramble).then(
                         () => notify(tx('legacy.m091')),
                         () => notify(tx('legacy.m092')),
                       )

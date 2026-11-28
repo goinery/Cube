@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/workspace/files';
 import { MagneticControls, AssemblyControls } from '@/components/workspace/SettingsControls';
 import Notice from '@/components/workspace/Notice';
 import CameraControls from '@/components/workspace/CameraControls';
@@ -292,7 +293,7 @@ export default function CubeApp({
                     <button
                       aria-label={tx('legacy.m090')}
                       onClick={() =>
-                        void navigator.clipboard.writeText(s.scramble).then(
+                        void copyText(s.scramble).then(
                           () => notify(tx('legacy.m091')),
                           () => notify(tx('legacy.m092')),
                         )

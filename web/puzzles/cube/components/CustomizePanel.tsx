@@ -1,3 +1,4 @@
+import { MathUtils } from 'three';
 import PalettePresets from '@/components/workspace/PalettePresets';
 import { tx,useLanguage } from '@/lib/i18n';
 import { memo,useEffect,useRef,useState } from 'react';
@@ -128,7 +129,7 @@ export default memo(function CustomizePanel() {
       setDraft({
         replacing: false,
         group: {
-          id: crypto.randomUUID(),
+          id: MathUtils.generateUUID(),
           members: [...s.selected],
           image,
           bounds: groupBounds(s.selected),
@@ -174,7 +175,7 @@ export default memo(function CustomizePanel() {
       for (const id of group.members) {
         const c = document.createElement('canvas');
         await paintSticker(c, id, s.appearance, 400);
-        const gid = crypto.randomUUID();
+        const gid = MathUtils.generateUUID();
         a.groups[gid] = {
           id: gid,
           members: [id],
@@ -377,7 +378,7 @@ export default memo(function CustomizePanel() {
           className="wide-button"
           onClick={() => {
             const group: ImageGroup = {
-              id: crypto.randomUUID(),
+              id: MathUtils.generateUUID(),
               members: [first],
               image: firstArt.image!,
               bounds: groupBounds([first]),

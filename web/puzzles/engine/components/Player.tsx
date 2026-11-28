@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/workspace/files';
 import PlayerControls, { MoveTrack } from '@/components/workspace/PlayerControls';
 import { Copy } from 'lucide-react';
 import { useTranslation } from '@/lib/i18n';
@@ -19,8 +20,7 @@ export default function Player({ session }: { session: Session }) {
         <button
           aria-label={t('common.copy')}
           onClick={() =>
-            void navigator.clipboard
-              .writeText(p.moves.join(' '))
+            void copyText(p.moves.join(' '))
               .then(() => session.notify('common.copied'))
               .catch(() => session.notify('common.error'))
           }

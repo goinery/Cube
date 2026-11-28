@@ -1,3 +1,4 @@
+import { copyText } from '@/lib/workspace/files';
 import { MagneticControls, AssemblyControls } from '@/components/workspace/SettingsControls';
 import Notice from '@/components/workspace/Notice';
 import CameraControls from '@/components/workspace/CameraControls';
@@ -208,8 +209,7 @@ export default function PuzzleApp({
                 <button
                   aria-label={t('common.copy')}
                   onClick={() =>
-                    void navigator.clipboard
-                      .writeText(s.scramble)
+                    void copyText(s.scramble)
                       .then(() => session.notify('common.copied'))
                       .catch(() => session.notify('common.error'))
                   }

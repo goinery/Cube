@@ -1,3 +1,4 @@
+import { MathUtils } from 'three';
 import type { Definition,TileDefinition,V2 } from './types';
 export interface ImageTransform {
   scale: number;
@@ -204,7 +205,7 @@ export function separatePhoto(
   const frame = photoBounds(def, photo);
   delete photos[id];
   for (const member of photo.members) {
-    const key = crypto.randomUUID();
+    const key = MathUtils.generateUUID();
     photos[key] = { ...photo, id: key, members: [member], frame };
     tiles[member] = { ...tiles[member], photo: key };
   }
