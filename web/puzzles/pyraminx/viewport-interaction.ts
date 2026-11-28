@@ -6,6 +6,7 @@ zoomView,
 type CameraDestination,
 } from '@/lib/rendering/camera';
 import { bindViewportEvents } from '@/lib/rendering/events';
+import { createViewportPicker } from '@/lib/rendering/picking';
 import {
 isHierarchyVisible,
 type RenderOptimizer,
@@ -74,28 +75,15 @@ export function createPyraminxInteraction(options: {
     moveCameraToFit,
     state,
   } = options;
-  const raycaster = new T.Raycaster(),
-    pointer = new T.Vector2();
-  raycaster.layers.enable(1);
+  const pick = createViewportPicker(canvas, camera);
   const touches = new Map<number, T.Vector2>();
-  function hit(e: PointerEvent | MouseEvent) {
-    const bounds = canvas.getBoundingClientRect();
-    pointer.set(
-      ((e.clientX - bounds.left) / state.width) * 2 - 1,
-      (-(e.clientY - bounds.top) / state.height) * 2 + 1,
-    );
-    camera.updateMatrixWorld(true);
-    raycaster.setFromCamera(pointer, camera);
+  function hit(e: MouseEvent) {
     const minimal = getState().settings.minimal;
     const candidates = model.hits.filter((mesh) =>
       (!minimal || mesh.userData.cap) && isHierarchyVisible(mesh) && optimizer.isVisible(mesh),
     );
-    const physical = raycaster.intersectObjects(candidates, false)[0];
-    if (physical) return physical;
-    if (projections.labels.hidden) return;
-    return raycaster.intersectObjects(
-      projections.hits.filter((mesh) => mesh.visible && mesh.parent?.visible), false,
-    )[0];
+    const mapped = projections.labels.hidden ? [] : projections.hits.filter(isHierarchyVisible);
+    return pick(e, candidates, mapped);
   }
   function screen(p: T.Vector3) {
     const v = p.clone().project(camera);

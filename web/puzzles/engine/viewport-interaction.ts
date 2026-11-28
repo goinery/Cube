@@ -1,7 +1,8 @@
 import * as T from 'three';
 import { rotateView,zoomView } from '@/lib/rendering/camera';
 import { bindViewportEvents } from '@/lib/rendering/events';
-import type { RenderOptimizer } from '@/lib/rendering/render-optimizer';
+import { createViewportPicker } from '@/lib/rendering/picking';
+import { isHierarchyVisible, type RenderOptimizer } from '@/lib/rendering/render-optimizer';
 import { moveSpec } from './model';
 import type { Track } from './motion';
 import type { Session } from './session';
@@ -30,9 +31,7 @@ export function createPuzzleInteraction(options: {
     cancelCamera,
   } = options;
   const def = session.def;
-  const raycaster = new T.Raycaster(),
-    pointer = new T.Vector2();
-  raycaster.layers.enable(1);
+  const pick = createViewportPicker(renderer.domElement, camera);
   let drag: {
     track: Track;
     start: number;
@@ -61,22 +60,12 @@ export function createPuzzleInteraction(options: {
     distance: number;
     angle: number;
   } | null = null;
-  function hit(x: number, y: number) {
-    const rect = el.getBoundingClientRect();
-    pointer.set(
-      ((x - rect.left) / rect.width) * 2 - 1,
-      (-(y - rect.top) / rect.height) * 2 + 1,
+  function hit(event: MouseEvent) {
+    const { minimal } = session.state.settings;
+    const visible = hitObjects.filter((mesh) =>
+      (!minimal || mesh.userData.tile) && isHierarchyVisible(mesh) && optimizer.isVisible(mesh),
     );
-    raycaster.setFromCamera(pointer, camera);
-    const mapped = raycaster.intersectObjects(mappedObjects, false)[0];
-    if (mapped) return mapped;
-    const visible = hitObjects.filter((object) => {
-      if (session.state.settings.minimal && !object.userData.tile) return false;
-      for (let p: T.Object3D | null = object; p; p = p.parent)
-        if (!p.visible) return false;
-      return optimizer.isVisible(object);
-    });
-    return raycaster.intersectObjects(visible, false)[0] ?? null;
+    return pick(event, visible, mappedObjects) ?? null;
   }
   function pinchState() {
     const ps = [...pointers.values()];
@@ -106,7 +95,7 @@ export function createPuzzleInteraction(options: {
       pinch = pinchState();
       return;
     }
-    const h = hit(e.clientX, e.clientY);
+    const h = hit(e);
     down = {
       id: e.pointerId,
       x: e.clientX,
@@ -275,7 +264,7 @@ export function createPuzzleInteraction(options: {
     invalidate();
   }
   function double(e: MouseEvent) {
-    const h = hit(e.clientX, e.clientY),
+    const h = hit(e),
       tile = h?.object.userData.tile;
     if (tile) {
       session.select(tile, false);

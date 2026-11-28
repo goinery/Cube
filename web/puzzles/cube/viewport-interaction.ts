@@ -2,6 +2,7 @@ import { tx } from '@/lib/i18n';
 import * as T from 'three';
 import { rotateView,zoomView } from '@/lib/rendering/camera';
 import { bindViewportEvents } from '@/lib/rendering/events';
+import { createViewportPicker } from '@/lib/rendering/picking';
 import {
 isHierarchyVisible,
 type RenderOptimizer,
@@ -86,9 +87,7 @@ export function createCubeInteraction(options: {
     cancelCamera,
     state,
   } = options;
-  const raycaster = new T.Raycaster(),
-    pointer = new T.Vector2();
-  raycaster.layers.enable(1);
+  const pick = createViewportPicker(renderer.domElement, camera);
   let down: {
     x: number;
     y: number;
@@ -100,19 +99,8 @@ export function createCubeInteraction(options: {
     moved: boolean;
     blankTap: boolean;
   } | null = null;
-  const activePointers = new Map<
-    number,
-    {
-      x: number;
-      y: number;
-    }
-  >();
-  let pinch: {
-    distance: number;
-    x: number;
-    y: number;
-    angle: number;
-  } | null = null;
+  const activePointers = new Map<number, { x: number; y: number }>();
+  let pinch: ReturnType<typeof pinchState> | null = null;
   function pinchState() {
     const [a, b] = [...activePointers.values()];
     return {
@@ -122,21 +110,13 @@ export function createCubeInteraction(options: {
       y: (a.y + b.y) / 2,
     };
   }
-  function hitAt(e: PointerEvent) {
-    const rect = el.getBoundingClientRect();
-    pointer.set(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      (-(e.clientY - rect.top) / rect.height) * 2 + 1,
-    );
-    raycaster.setFromCamera(pointer, camera);
-    const projection = raycaster.intersectObjects(projectionHits, false)[0];
-    if (projection) return projection;
+  function hitAt(e: MouseEvent) {
     const minimal = getState().settings.minimal;
     const visible = hitMeshes.filter(
       (mesh) => !(minimal && mesh.userData.component) && isHierarchyVisible(mesh) &&
         (!optimizer || optimizer.isVisible(mesh)),
     );
-    return raycaster.intersectObjects(visible, false)[0];
+    return pick(e, visible, projectionHits);
   }
   function settleLayer(
     axis: number,
@@ -470,7 +450,7 @@ export function createCubeInteraction(options: {
   }
   const doubleClick = (e: MouseEvent) => {
     if (getState().solving || getState().busy) return;
-    const hit = hitAt(e as PointerEvent);
+    const hit = hitAt(e);
     if (hit) {
       selectSticker(hit.object.userData.sticker, false);
       moveCameraToFit(camera.position.clone().sub(controls.target), [
