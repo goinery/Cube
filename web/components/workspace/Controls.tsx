@@ -41,19 +41,25 @@ export function Range({
     setPreviousValue(value);
     setDraft(null);
   }
+  function parseValue(raw: string) {
+    const input = raw.trim();
+    const text = unit && input.endsWith(unit) ? input.slice(0, -unit.length).trim() : input;
+    return text ? Number(text) : NaN;
+  }
+  function boundedValue(input: number) {
+    return Math.min(max, Math.max(min, Number(input.toFixed(digits))));
+  }
   function commit(raw: string) {
     setDraft(null);
     if (raw === value.toFixed(digits)) return;
-    const input = raw.trim();
-    const text = unit && input.endsWith(unit) ? input.slice(0, -unit.length).trim() : input;
-    const parsed = text ? Number(text) : NaN;
+    const parsed = parseValue(raw);
     if (!Number.isFinite(parsed)) {
       setError(tx('legacy.m026', { p0: label }));
       return;
     }
-    const next = Math.min(max, Math.max(min, parsed));
+    const next = boundedValue(parsed);
     setError(
-      next !== parsed
+      parsed < min || parsed > max
         ? tx('legacy.m027', { p0: label, p1: min, p2: unit, p3: max, p4: unit })
         : '',
     );
@@ -62,9 +68,10 @@ export function Range({
   return (
     <div className="range-control">
       <div className="control-label">
-        <label id={id}>{label}</label>
+        <label id={id} htmlFor={id + '-input'}>{label}</label>
         <span className="value-input">
           <input
+            id={id + '-input'}
             type="text"
             inputMode="decimal"
             aria-labelledby={id}
@@ -94,15 +101,12 @@ export function Range({
                 e.currentTarget.blur();
               } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
                 e.preventDefault();
-                const from = draft === null ? value : Number(draft);
+                const from = draft === null ? value : parseValue(draft);
                 const base = Number.isFinite(from) ? from : value;
-                const next = Math.min(
-                  max,
-                  Math.max(min, base + (e.key === 'ArrowUp' ? step : -step)),
-                );
+                const next = boundedValue(base + (e.key === 'ArrowUp' ? step : -step));
                 setDraft(null);
                 setError('');
-                onChange(next);
+                if (next !== value) onChange(next);
               }
             }}
           />
