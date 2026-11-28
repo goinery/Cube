@@ -1,7 +1,5 @@
 import { copyText } from '@/lib/workspace/files';
-import { MagneticControls, AssemblyControls } from '@/components/workspace/SettingsControls';
 import Notice from '@/components/workspace/Notice';
-import CameraControls from '@/components/workspace/CameraControls';
 import StageStatus from '@/components/workspace/StageStatus';
 import QuickActions, { HistoryActions } from '@/components/workspace/QuickActions';
 import InteractionHint from '@/components/workspace/InteractionHint';
@@ -28,6 +26,7 @@ import CustomizePanel from './CustomizePanel';
 import AlgorithmPanel from './AlgorithmPanel';
 import KeybindingsPanel from './KeybindingsPanel';
 import SolverPanel from './SolverPanel';
+import { AssemblyPanel, MagneticPanel, CameraPanel } from './SettingsPanel';
 
 export default function PuzzleApp({
   id,
@@ -177,7 +176,7 @@ export default function PuzzleApp({
         </section>
         <WorkspacePanel controller={panel}>
           <div data-section="play" className="panel-block">
-            <MagneticControls value={s.settings} onChange={(patch) => session.settings(patch)} disabled={s.solving} maxAngle={(session.def.step * 90) / Math.PI} />
+            <MagneticPanel session={session} value={s.settings} disabled={s.solving} />
             <QuickActions
               disabled={s.solving || session.motion.dragging}
               onScramble={() => {
@@ -302,19 +301,19 @@ export default function PuzzleApp({
                   )}
                 </div>
               }
-              <KeybindingsPanel session={session} />
+              <KeybindingsPanel session={session} keys={s.keys} solving={s.solving} />
             </section>
-            <AlgorithmPanel session={session} />
+            <AlgorithmPanel session={session} presets={s.presets} solving={s.solving} />
           </div>
           <div data-section="explode" className="panel-block">
-            <AssemblyControls puzzle={session.def.id} value={s.settings} onChange={(patch) => session.settings(patch)} disabled={s.solving} onExplode={() => session.camera.fit()} onReset={() => setTimeout(() => session.camera.fit(), 350)} limits={{ internal: 3, gap: 0.2, gapStep: 0.002, size: 1.2, stickerOffset: 0.4 }} />
+            <AssemblyPanel session={session} value={s.settings} disabled={s.solving} />
           </div>
           <div
             data-section="customize"
             className="panel-block"
             inert={s.solving}
           >
-            <CustomizePanel session={session} />
+            <CustomizePanel session={session} editFace={s.editFace} appearance={s.appearance} selected={s.selected} solving={s.solving} />
           </div>
           <div data-section="solver" className="panel-block">
             <SolverPanel session={session} />
@@ -331,7 +330,7 @@ export default function PuzzleApp({
                 </button>
               ))}
             </div>
-            <CameraControls value={s.settings} onChange={(update) => session.settings(update)} actions={session.camera} onPresentation={() => session.presentation(true)} disabled={s.solving} limits={{roughness:[0.05,0.9],elevation:[-90,90],intensity:6}}/>
+            <CameraPanel session={session} value={s.settings} disabled={s.solving} />
           </div>
           <div data-section="inspect" className="panel-block">
             <div className="inspection-state">

@@ -1,5 +1,5 @@
 import { validateBindings } from '@/lib/workspace/keybindings';
-import { tx } from '@/lib/i18n';
+import { localized, tx } from '@/lib/i18n';
 import { GENERAL_KEYS } from '@/puzzles/config';
 import { FACES,type Face } from './model';
 export type ShortcutAction =
@@ -20,16 +20,13 @@ export const shortcutActions: ShortcutAction[] = [
   'playPause',
   'exitPresentation',
 ];
-export const shortcutLabels: Record<ShortcutAction, string> =
-  Object.fromEntries(
-    shortcutActions.map((action) => [action, action]),
-  ) as Record<ShortcutAction, string>;
-Object.assign(shortcutLabels, {
+export const shortcutLabels = localized(() => ({
+  ...Object.fromEntries(shortcutActions.map((action) => [action, action])),
   undo: tx('legacy.m086'),
   redo: tx('legacy.m087'),
   playPause: tx('legacy.m335'),
   exitPresentation: tx('legacy.m336'),
-});
+}) as Record<ShortcutAction, string>);
 export function defaultKeybindings(): Keybindings {
   const bindings = {} as Keybindings;
   for (const face of FACES) {

@@ -1,247 +1,37 @@
 import { MathUtils } from 'three';
-import ImageControls from '@/components/workspace/ImageControls';
+import { memo, useRef, useState } from 'react';
+import { ImagePlus, RotateCcw, Trash2, Type, Upload, Download, Save, FolderOpen } from 'lucide-react';
 import PalettePresets from '@/components/workspace/PalettePresets';
-import { useEffect,useMemo,useRef,useState } from 'react';
-import {
-ImagePlus,
-RotateCcw,
-Trash2,
-Type,
-Upload,
-Download,
-Save,
-FolderOpen,
-} from 'lucide-react';
-import {
-Dialog,
-DialogContent,
-DialogDescription,
-DialogTitle,
-} from '@/components/ui/dialog';
-import { Range,Choice } from '@/components/workspace/Controls';
+import { Range } from '@/components/workspace/Controls';
 import { useTranslation } from '@/lib/i18n';
-import { useSession,type Session } from '@/puzzles/engine/session';
+import type { Session, SessionState } from '../session';
 import {
-applyPhoto,
-bounds,
-defaultAppearance,
-removeTileArt,
-separatePhoto,
-defaultTransform,
-importImage,
-paintFace,
-photoBounds,
-type Photo,
-} from '@/puzzles/engine/appearance';
-import { capture,download,load,read,save } from '@/puzzles/engine/persistence';
+  bounds, defaultAppearance, removeTileArt, separatePhoto, defaultTransform, importImage, type Photo,
+} from '../appearance';
+import { capture, download, load, read, save } from '../persistence';
 import { FaceCanvas } from './FaceCanvas';
+import ImagePreview from './ImagePreview';
 
-function ImagePreview({
-  session,
-  draft,
-  onClose,
-}: {
-  session: Session;
-  draft: Photo;
-  onClose: () => void;
-}) {
+type Props = Pick<SessionState, 'appearance' | 'editFace' | 'selected' | 'solving'> & { session: Session };
+export default memo(function CustomizePanel({ session, editFace, appearance, selected, solving }: Props) {
   const { t } = useTranslation(),
-    [photo, setPhoto] = useState(draft),
-    [rendered, setRendered] = useState<Photo | null>(null),
-    canvas = useRef<HTMLCanvasElement>(null),
-    drag = useRef<{
-      x: number;
-      y: number;
-      offsetX: number;
-      offsetY: number;
-      width: number;
-      height: number;
-    } | null>(null);
-  const appearance = useMemo(
-    () => applyPhoto(session.state.appearance, photo),
-    [session, photo],
-  );
-  useEffect(() => {
-    let active = true;
-    const next = document.createElement('canvas');
-    void paintFace(
-      next,
-      session.def,
-      photo.face,
-      appearance,
-      photo.members,
-      800,
-    )
-      .then(() => {
-        if (!active || !canvas.current) return;
-        canvas.current.width = next.width;
-        canvas.current.height = next.height;
-        canvas.current.getContext('2d')!.drawImage(next, 0, 0);
-        setRendered(photo);
-      })
-      .catch(() => session.notify('art.failed'));
-    return () => {
-      active = false;
-    };
-  }, [session, appearance, photo]);
-  const change = (key: keyof Photo, value: number) =>
-    setPhoto((p) => ({ ...p, [key]: value }));
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogContent
-        className="image-preview-dialog"
-        onKeyDown={(e) => e.stopPropagation()}
-      >
-        <DialogTitle>{t('art.preview')}</DialogTitle>
-        <DialogDescription>{t('art.previewHelp')}</DialogDescription>
-        <div className="image-draft-layout">
-          <div className="image-draft-preview">
-            <canvas
-              ref={canvas}
-              aria-label={t('art.preview')}
-              style={{ touchAction: 'none' }}
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                const rect = e.currentTarget.getBoundingClientRect(),
-                  face = bounds(
-                    session.def.faces.find((f) => f.id === photo.face)!.outline,
-                  ),
-                  group = photoBounds(session.def, photo);
-                drag.current = {
-                  x: e.clientX,
-                  y: e.clientY,
-                  offsetX: photo.x,
-                  offsetY: photo.y,
-                  width: (rect.width * group.w) / face.w,
-                  height: (rect.height * group.h) / face.h,
-                };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => {
-                const d = drag.current;
-                if (d)
-                  setPhoto((p) => ({
-                    ...p,
-                    x: Math.max(
-                      -2,
-                      Math.min(2, d.offsetX + (e.clientX - d.x) / d.width),
-                    ),
-                    y: Math.max(
-                      -2,
-                      Math.min(2, d.offsetY + (e.clientY - d.y) / d.height),
-                    ),
-                  }));
-              }}
-              onPointerUp={() => (drag.current = null)}
-              onPointerCancel={() => (drag.current = null)}
-              onLostPointerCapture={() => (drag.current = null)}
-            />
-            <details className="image-draft-original">
-              <summary>{t('art.original')}</summary>
-              <img src={photo.image} alt={t('art.original')} />
-            </details>
-          </div>
-          <div className="image-draft-controls">
-            <Choice
-              label={t('art.fit')}
-              value={photo.fit}
-              options={(['fill', 'fit', 'crop'] as const).map((x) => [
-                x,
-                t(x === 'fit' ? 'art.contain' : `art.${x}`),
-              ])}
-              onChange={(fit) =>
-                setPhoto((p) => ({ ...p, fit: fit as Photo['fit'] }))
-              }
-            />
-            <ImageControls value={photo} onChange={(update) => setPhoto((p) => ({...p, ...update}))} />
-            {photo.fit === 'crop' && (
-              <>
-                <Range
-                  label={t('art.cropX')}
-                  value={photo.cropX}
-                  min={0}
-                  max={1 - photo.cropW}
-                  onChange={(v) => change('cropX', v)}
-                />
-                <Range
-                  label={t('art.cropY')}
-                  value={photo.cropY}
-                  min={0}
-                  max={1 - photo.cropH}
-                  onChange={(v) => change('cropY', v)}
-                />
-                <Range
-                  label={t('art.cropW')}
-                  value={photo.cropW}
-                  min={0.05}
-                  max={1 - photo.cropX}
-                  onChange={(v) => change('cropW', v)}
-                />
-                <Range
-                  label={t('art.cropH')}
-                  value={photo.cropH}
-                  min={0.05}
-                  max={1 - photo.cropY}
-                  onChange={(v) => change('cropH', v)}
-                />
-              </>
-            )}
-            <button
-              className="secondary-button"
-              onClick={() => setPhoto((p) => ({ ...p, ...defaultTransform() }))}
-            >
-              <RotateCcw size={15} />
-              {t('common.reset')}
-            </button>
-          </div>
-        </div>
-        <div className="image-draft-actions">
-          <button className="secondary-button" onClick={onClose}>
-            {t('common.cancel')}
-          </button>
-          <button
-            className="primary-button"
-            disabled={rendered !== photo}
-            onClick={() => {
-              session.setAppearance(
-                applyPhoto(session.state.appearance, photo),
-              );
-              onClose();
-            }}
-          >
-            {t('art.applyCount', { count: photo.members.length })}
-          </button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-export default function CustomizePanel({ session }: { session: Session }) {
-  const s = useSession(session),
-    { t } = useTranslation(),
     upload = useRef<HTMLInputElement>(null),
     project = useRef<HTMLInputElement>(null),
     [draft, setDraft] = useState<Photo | null>(null),
     [text, setText] = useState(''),
     [loading, setLoading] = useState(false);
   const ids = session.def.tiles
-      .filter((tile) => tile.face === s.editFace)
+      .filter((tile) => tile.face === editFace)
       .map((tile) => tile.id),
-    first = s.appearance.tiles[s.selected[0]],
-    photo = first?.photo ? s.appearance.photos[first.photo] : undefined;
+    first = appearance.tiles[selected[0]],
+    photo = first?.photo ? appearance.photos[first.photo] : undefined;
   async function addImage(file: File) {
-    if (!s.selected.length) {
+    if (!selected.length) {
       session.notify('art.select');
       return;
     }
     const faces = new Set(
-      s.selected.map(
+      selected.map(
         (id) => session.def.tiles.find((tile) => tile.id === id)!.face,
       ),
     );
@@ -256,10 +46,10 @@ export default function CustomizePanel({ session }: { session: Session }) {
         id: MathUtils.generateUUID(),
         face: [...faces][0],
         image,
-        members: [...s.selected],
+        members: [...selected],
         frame: bounds(
           session.def.tiles
-            .filter((tile) => s.selected.includes(tile.id))
+            .filter((tile) => selected.includes(tile.id))
             .flatMap((tile) => tile.outline),
         ),
         ...defaultTransform(),
@@ -271,15 +61,15 @@ export default function CustomizePanel({ session }: { session: Session }) {
     }
   }
   function patchSelected(patch: Partial<typeof first>) {
-    const tiles = { ...s.appearance.tiles };
-    for (const id of s.selected) tiles[id] = { ...tiles[id], ...patch };
-    session.setAppearance({ ...s.appearance, tiles });
+    const tiles = { ...appearance.tiles };
+    for (const id of selected) tiles[id] = { ...tiles[id], ...patch };
+    session.setAppearance({ ...appearance, tiles });
   }
   function remove(reset = false) {
-    session.setAppearance(removeTileArt(session.def, s.appearance, s.selected, reset));
+    session.setAppearance(removeTileArt(session.def, appearance, selected, reset));
   }
   function addText() {
-    if (!text.trim() || !s.selected.length) return;
+    if (!text.trim() || !selected.length) return;
     const c = document.createElement('canvas');
     c.width = c.height = 900;
     const ctx = c.getContext('2d')!;
@@ -301,9 +91,9 @@ export default function CustomizePanel({ session }: { session: Session }) {
         {session.def.faces.map((f) => (
           <button
             key={f.id}
-            aria-pressed={s.editFace === f.id}
-            className={s.editFace === f.id ? 'active' : ''}
-            disabled={s.solving}
+            aria-pressed={editFace === f.id}
+            className={editFace === f.id ? 'active' : ''}
+            disabled={solving}
             onClick={() => {
               session.patch({
                 editFace: f.id,
@@ -321,19 +111,19 @@ export default function CustomizePanel({ session }: { session: Session }) {
       </div>
       <div className="edit-grid-heading">
         <span>
-          {t('puzzle.face', { face: s.editFace })} · {t('art.face')}
+          {t('puzzle.face', { face: editFace })} · {t('art.face')}
         </span>
         <button onClick={() => session.patch({ selected: ids })}>
           {t('art.selectFace')}
         </button>
       </div>
       <div className="puzzle-face-editor">
-        <FaceCanvas session={session} face={s.editFace} selectable />
+        <FaceCanvas session={session} face={editFace} selectable />
       </div>
       <div className="selection-actions">
         <span>
           {t('art.selected', {
-            count: s.selected.length,
+            count: selected.length,
             total: session.def.tiles.length,
           })}
         </span>
@@ -343,7 +133,7 @@ export default function CustomizePanel({ session }: { session: Session }) {
         <button
           onClick={() =>
             session.patch({
-              selected: ids.filter((id) => !s.selected.includes(id)),
+              selected: ids.filter((id) => !selected.includes(id)),
             })
           }
         >
@@ -363,18 +153,18 @@ export default function CustomizePanel({ session }: { session: Session }) {
       />
       <button
         className="upload-zone"
-        disabled={loading || !s.selected.length}
+        disabled={loading || !selected.length}
         onClick={() => upload.current?.click()}
       >
         <ImagePlus size={24} />
         <strong>
           {t(
-            s.selected.length === ids.length ? 'art.uploadFace' : 'art.upload',
+            selected.length === ids.length ? 'art.uploadFace' : 'art.upload',
           )}
         </strong>
         <span>PNG / JPEG / WebP · 25 MB</span>
       </button>
-      {s.selected.length > 0 && (
+      {selected.length > 0 && (
         <>
           <label className="puzzle-color-control">
             <span>{t('art.color')}</span>
@@ -398,7 +188,7 @@ export default function CustomizePanel({ session }: { session: Session }) {
                   className="wide-button"
                   onClick={() =>
                     session.setAppearance(
-                      separatePhoto(session.def, s.appearance, photo.id),
+                      separatePhoto(session.def, appearance, photo.id),
                     )
                   }
                 >
@@ -443,7 +233,7 @@ export default function CustomizePanel({ session }: { session: Session }) {
           </button>
         </div>
         <PalettePresets
-          disabled={s.solving}
+          disabled={solving}
           palettes={['factory', 'neon', 'contrast'].map((name) => ({
             name: t(`art.${name}`),
             colors: Object.fromEntries(
@@ -458,7 +248,7 @@ export default function CustomizePanel({ session }: { session: Session }) {
             ),
           }))}
           onSelect={({ colors }) => {
-            const tiles = { ...s.appearance.tiles };
+            const tiles = { ...appearance.tiles };
             const ctx = document.createElement('canvas').getContext('2d')!;
             session.def.faces.forEach((face) => {
               ctx.fillStyle = colors[face.id];
@@ -467,7 +257,7 @@ export default function CustomizePanel({ session }: { session: Session }) {
                 if (tile.face === face.id && tiles[tile.id].color !== hex)
                   tiles[tile.id] = { ...tiles[tile.id], color: hex };
             });
-            session.setAppearance({ ...s.appearance, tiles });
+            session.setAppearance({ ...appearance, tiles });
           }}
         />
       </section>
@@ -549,4 +339,4 @@ export default function CustomizePanel({ session }: { session: Session }) {
       )}
     </>
   );
-}
+});
