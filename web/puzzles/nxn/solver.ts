@@ -11,7 +11,10 @@ export async function solveNxn(
 ): Promise<SolveOutput> {
   if (request.id === 'cube') {
     const { solveState } = await import('../cube/solver-core');
-    return solveState(request.state, request.mode, request.pictures, progress);
+    if (request.mode !== 'standard' && request.mode !== 'cfop')
+      throw new Error('solver.unsupportedMode');
+    const cfop = request.mode === 'cfop' ? (await import('../cube/cfop')).solveCfop : undefined;
+    return solveState(request.state, request.pictures, progress, cfop);
   }
   if (request.mode !== 'standard') throw new Error('solver.unsupportedMode');
   const { state, pictures } = request;

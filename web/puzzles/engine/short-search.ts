@@ -1,54 +1,94 @@
-import { inverse,moveSpec,solved,turn } from './model';
-import type { Definition,PuzzleState } from './types';
+import { inverseMove, moveSpec, solved, turn } from './model';
+import type { Definition, Move, PuzzleState } from './types';
 
-const cache = new WeakMap<Definition, Map<string, string[]>>();
+const signature = (state: PuzzleState) =>
+  String.fromCharCode(...state.rotations);
 
-/** Meet in the middle avoids long group factorizations for nearby states. */
+function searchTables(def: Definition) {
+  const minx = def.id === 'megaminx';
+  const suffixes = minx ? ['', "'", '2', "2'"] : ['', "'", '2'];
+  const movesFor = (keys: string[]) =>
+    keys.flatMap((key) =>
+      suffixes.map((suffix) => moveSpec(def, key + suffix)),
+    );
+  const primitive = movesFor(def.primitiveMoves);
+  const wide = def.faces.flatMap(({ id }) =>
+    minx
+      ? [id + 'w', '@' + id]
+      : Array.from(
+          { length: def.order - 2 },
+          (_, i) => (i === 0 ? '' : String(i + 2)) + id + 'w',
+        ),
+  );
+  const all = [
+    ...primitive,
+    ...movesFor(minx ? wide : [...wide, 'x', 'y', 'z']),
+  ];
+  const home = solved(def);
+  const singles = new Map<string, string>();
+  for (const move of all) {
+    singles.set(signature(turn(def, home, move)), inverseMove(def, move.token));
+  }
+  return { primitive, all, home, singles, pairs: new Map<string, string[]>() };
+}
+
+const cache = new WeakMap<Definition, ReturnType<typeof searchTables>>();
+
+function addPairs(def: Definition, tables: ReturnType<typeof searchTables>) {
+  const { primitive, pairs, home } = tables;
+  for (const first of primitive) {
+    const intermediate = turn(def, home, first);
+    for (const second of primitive) {
+      if (first.key === second.key) continue;
+      const key = signature(turn(def, intermediate, second));
+      if (!pairs.has(key)) {
+        pairs.set(key, [
+          inverseMove(def, second.token),
+          inverseMove(def, first.token),
+        ]);
+      }
+    }
+  }
+}
+
+/** Meet in the middle for one or two user moves, or up to four single-layer turns. */
 export function shortSolution(
   def: Definition,
   state: PuzzleState,
 ): string[] | null {
-  const tokens = def.primitiveMoves.flatMap((key) =>
-    (def.id === 'megaminx' ? ['', "'", '2', "2'"] : ['', "'", '2']).map(
-      (suffix) => key + suffix,
-    ),
-  );
-  const moves = tokens.map((token) => moveSpec(def, token));
-  const signature = (s: PuzzleState) => String.fromCharCode(...s.rotations);
-  const home = solved(def);
-  const target = signature(state);
-  const cached = cache.get(def);
-  const fromHome = cached || new Map<string, string[]>([[signature(home), []]]);
-  let layer = [{ state: home, path: [] as string[], last: -1 }];
-  for (let depth = 0; !cached && depth < 2; depth++) {
-    const next: typeof layer = [];
-    for (const node of layer)
-      for (let i = 0; i < tokens.length; i++) {
-        if (node.last >= 0 && moves[node.last].key === moves[i].key) continue;
-        const moved = turn(def, node.state, moves[i]),
-          key = signature(moved);
-        if (fromHome.has(key)) continue;
-        const path = [...node.path, tokens[i]];
-        fromHome.set(key, path);
-        if (depth === 0) next.push({ state: moved, path, last: i });
-      }
-    layer = next;
+  let tables = cache.get(def);
+  if (!tables) {
+    tables = searchTables(def);
+    cache.set(def, tables);
   }
-  cache.set(def, fromHome);
-  const direct = fromHome.get(target);
-  if (direct) return inverse(def, direct);
-  layer = [{ state, path: [], last: -1 }];
-  for (let depth = 0; depth < 2; depth++) {
-    const next: typeof layer = [];
-    for (const node of layer)
-      for (let i = 0; i < tokens.length; i++) {
-        if (node.last >= 0 && moves[node.last].key === moves[i].key) continue;
-        const moved = turn(def, node.state, moves[i]);
-        const other = fromHome.get(signature(moved));
-        if (other) return [...node.path, tokens[i], ...inverse(def, other)];
-        if (depth === 0) next.push({ state: moved, path: [tokens[i]], last: i });
-      }
-    layer = next;
+  const { home, primitive, all, singles, pairs } = tables;
+  const target = signature(state);
+  if (target === signature(home)) return [];
+  const single = singles.get(target);
+  if (single) return [single];
+  const pair = pairs.get(target);
+  if (pair) return [...pair];
+
+  const firstLayer: { move: Move; state: PuzzleState; key: string }[] = [];
+  for (const [i, move] of all.entries()) {
+    const next = turn(def, state, move);
+    const key = signature(next);
+    const tail = singles.get(key);
+    if (tail) return [move.token, tail];
+    if (i < primitive.length) firstLayer.push({ move, state: next, key });
+  }
+
+  if (!pairs.size) addPairs(def, tables);
+  for (const first of firstLayer) {
+    const tail = pairs.get(first.key);
+    if (tail) return [first.move.token, ...tail];
+  }
+  for (const first of firstLayer) {
+    for (const second of primitive) {
+      if (first.move.key === second.key) continue;
+      const tail = pairs.get(signature(turn(def, first.state, second)));
+      if (tail) return [first.move.token, second.token, ...tail];
+    }
   }
   return null;
 }

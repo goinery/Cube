@@ -66,14 +66,14 @@ export async function solveReduction(
     // Outer turns and whole-cube rotations preserve each of these groups.
     if (state.rotations.every((r, i) => r === state.rotations[groups[i]]))
       return {
-        moves: solveState(reducedThree(def, state), 'standard', pictures).moves,
+        moves: solveState(reducedThree(def, state), pictures).moves,
         stages: [] as Stage[],
       };
   }
   if (def.order === 4) add(solveFourColor(def, state, pictures));
   else add(solveFiveSkeleton(def, state));
   if (pictures && def.order === 5)
-    add(solveState(reducedThree(def, state), 'standard', true).moves);
+    add(solveState(reducedThree(def, state), true).moves);
   const kinds =
     def.order === 4
       ? pictures
