@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import ImageControls from '@/components/workspace/ImageControls';
+import { useImagePan } from '@/components/workspace/useImagePan';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Range, Choice } from '@/components/workspace/Controls';
 import { useTranslation } from '@/lib/i18n';
@@ -19,15 +20,12 @@ export default function ImagePreview({
   const { t } = useTranslation(),
     [photo, setPhoto] = useState(draft),
     [rendered, setRendered] = useState<Photo | null>(null),
-    canvas = useRef<HTMLCanvasElement>(null),
-    drag = useRef<{
-      x: number;
-      y: number;
-      offsetX: number;
-      offsetY: number;
-      width: number;
-      height: number;
-    } | null>(null);
+    canvas = useRef<HTMLCanvasElement>(null);
+  const pan = useImagePan(photo, setPhoto, (rect) => {
+    const face = bounds(session.def.faces.find((f) => f.id === photo.face)!.outline);
+    const group = photoBounds(session.def, photo);
+    return { width: rect.width * group.w / face.w, height: rect.height * group.h / face.h };
+  });
   const appearance = useMemo(
     () => applyPhoto(session.state.appearance, photo),
     [session, photo],
@@ -76,41 +74,7 @@ export default function ImagePreview({
               ref={canvas}
               aria-label={t('art.preview')}
               style={{ touchAction: 'none' }}
-              onPointerDown={(e) => {
-                if (e.button !== 0) return;
-                const rect = e.currentTarget.getBoundingClientRect(),
-                  face = bounds(
-                    session.def.faces.find((f) => f.id === photo.face)!.outline,
-                  ),
-                  group = photoBounds(session.def, photo);
-                drag.current = {
-                  x: e.clientX,
-                  y: e.clientY,
-                  offsetX: photo.x,
-                  offsetY: photo.y,
-                  width: (rect.width * group.w) / face.w,
-                  height: (rect.height * group.h) / face.h,
-                };
-                e.currentTarget.setPointerCapture(e.pointerId);
-              }}
-              onPointerMove={(e) => {
-                const d = drag.current;
-                if (d)
-                  setPhoto((p) => ({
-                    ...p,
-                    x: Math.max(
-                      -2,
-                      Math.min(2, d.offsetX + (e.clientX - d.x) / d.width),
-                    ),
-                    y: Math.max(
-                      -2,
-                      Math.min(2, d.offsetY + (e.clientY - d.y) / d.height),
-                    ),
-                  }));
-              }}
-              onPointerUp={() => (drag.current = null)}
-              onPointerCancel={() => (drag.current = null)}
-              onLostPointerCapture={() => (drag.current = null)}
+              {...pan}
             />
             <details className="image-draft-original">
               <summary>{t('art.original')}</summary>

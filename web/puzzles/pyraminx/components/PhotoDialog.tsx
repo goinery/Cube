@@ -5,6 +5,7 @@ import { FACE_HEIGHT_RATIO,paintPhoto } from '@/puzzles/pyraminx/appearance';
 import { FACE_NAMES } from '@/puzzles/pyraminx/model';
 import { notify,type Photo } from '@/puzzles/pyraminx/store';
 import ImageControls from '@/components/workspace/ImageControls';
+import { useImagePan } from '@/components/workspace/useImagePan';
 import { loadImage } from '@/lib/workspace/images';
 export default function PhotoDialog({
   photo,
@@ -21,11 +22,7 @@ export default function PhotoDialog({
   const [draft, setDraft] = useState(photo),
     [photoImage, setPhotoImage] = useState<HTMLImageElement | null>(null),
     preview = useRef<HTMLCanvasElement>(null);
-  const drag = useRef<{
-    x: number;
-    y: number;
-    base: Photo;
-  } | null>(null);
+  const pan = useImagePan(draft, setDraft);
   useEffect(() => {
     let active = true;
     void loadImage(draft.src)
@@ -53,26 +50,7 @@ export default function PhotoDialog({
         className="pyr-photo-preview"
         style={{ aspectRatio: `1 / ${FACE_HEIGHT_RATIO}` }}
         aria-label={tx('legacy.m303')}
-        onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId);
-          drag.current = { x: e.clientX, y: e.clientY, base: draft };
-        }}
-        onPointerMove={(e) => {
-          const d = drag.current;
-          if (!d) return;
-          const { clientWidth: width, clientHeight: height } = e.currentTarget;
-          setDraft({
-            ...d.base,
-            x: Math.max(-2, Math.min(2, d.base.x + (e.clientX - d.x) / width)),
-            y: Math.max(-2, Math.min(2, d.base.y + (e.clientY - d.y) / height)),
-          });
-        }}
-        onPointerUp={() => {
-          drag.current = null;
-        }}
-        onPointerCancel={() => {
-          drag.current = null;
-        }}
+        {...pan}
       >
         <div className="pyr-photo-clip">
           <canvas ref={preview} aria-label={tx('legacy.m304')} />

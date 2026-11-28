@@ -1,4 +1,5 @@
 import { tx,useLanguage } from '@/lib/i18n';
+import { useImagePan } from '@/components/workspace/useImagePan';
 import { useEffect,useMemo,useRef,useState } from 'react';
 import {
 Dialog,
@@ -38,15 +39,10 @@ export default function ImagePreviewDialog({
   const [failure, setFailure] = useState<{ appearance: Appearance; message: string } | null>(null);
   const [rendered, setRendered] = useState<Appearance | null>(null);
   const preview = useRef<HTMLCanvasElement>(null);
-  const drag = useRef<{
-    pointer: number;
-    x: number;
-    y: number;
-    offsetX: number;
-    offsetY: number;
-    width: number;
-    height: number;
-  } | null>(null);
+  const pan = useImagePan(group, setGroup, (rect) => {
+    const bounds = group.bounds ?? groupBounds(group.members);
+    return { width: rect.width * bounds.cols / 3, height: rect.height * bounds.rows / 3 };
+  }, disabled);
   const nextAppearance = useMemo(
     () => applyImageGroup(appearance, group, !draft.replacing),
     [appearance, group, draft.replacing],
@@ -123,56 +119,7 @@ export default function ImagePreviewDialog({
               ref={preview}
               aria-label={tx('legacy.m212', { p0: FACE[face].name })}
               style={{ touchAction: 'none' }}
-              onPointerDown={(event) => {
-                if (disabled || event.button !== 0 || drag.current) return;
-                const rect = event.currentTarget.getBoundingClientRect();
-                const bounds = group.bounds || groupBounds(group.members);
-                drag.current = {
-                  pointer: event.pointerId,
-                  x: event.clientX,
-                  y: event.clientY,
-                  offsetX: group.x,
-                  offsetY: group.y,
-                  width: (rect.width * bounds.cols) / 3,
-                  height: (rect.height * bounds.rows) / 3,
-                };
-                event.currentTarget.setPointerCapture(event.pointerId);
-                event.preventDefault();
-              }}
-              onPointerMove={(event) => {
-                const origin = drag.current;
-                if (!origin || origin.pointer !== event.pointerId || disabled)
-                  return;
-                setGroup((current) => ({
-                  ...current,
-                  x: Math.max(
-                    -1,
-                    Math.min(
-                      1,
-                      origin.offsetX +
-                        (event.clientX - origin.x) / origin.width,
-                    ),
-                  ),
-                  y: Math.max(
-                    -1,
-                    Math.min(
-                      1,
-                      origin.offsetY +
-                        (event.clientY - origin.y) / origin.height,
-                    ),
-                  ),
-                }));
-              }}
-              onPointerUp={(event) => {
-                if (drag.current?.pointer === event.pointerId)
-                  drag.current = null;
-              }}
-              onPointerCancel={() => {
-                drag.current = null;
-              }}
-              onLostPointerCapture={() => {
-                drag.current = null;
-              }}
+              {...pan}
             />
             <p className="microcopy">{tx('legacy.m213')}</p>
             <details className="image-draft-original">
