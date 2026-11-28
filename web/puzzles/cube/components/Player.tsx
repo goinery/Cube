@@ -53,7 +53,7 @@ export default memo(function Player() {
             <button
               key={i}
               className={`${p.index >= st.end ? 'complete' : ''} ${stage === st ? 'current' : ''}`}
-              onClick={() => void seek(st.start)}
+              onClick={() => seek(st.start)}
               disabled={s.busy}
               title={tx('legacy.m243', { p0: st.label })}
             >
@@ -77,15 +77,16 @@ export default memo(function Player() {
             className="text-button"
             disabled={s.busy}
             onClick={() => {
-              void seek(stage.start).then(() => play());
+              seek(stage.start);
+              void play();
             }}
           >
             {tx('legacy.m244')}
           </button>
         </div>
       )}
-      <MoveTrack moves={p.moves} index={p.index} onSeek={(i) => { void seek(i); }} disabled={s.busy || s.solving}/>
-      <PlayerControls index={p.index} length={p.moves.length} playing={p.playing} busy={s.busy} disabled={s.solving} onSeek={(i) => {void seek(i);}} onPrevious={() => {void playerPrevious();}} onNext={() => {pause();void playerNext();}} onPlay={() => {if(p.index === p.moves.length) void seek(0).then(() => play()); else void play();}} onPause={pause}
+      <MoveTrack moves={p.moves} index={p.index} onSeek={seek} disabled={s.busy || s.solving}/>
+      <PlayerControls index={p.index} length={p.moves.length} playing={p.playing} busy={s.busy} disabled={s.solving} onSeek={seek} onPrevious={() => {void playerPrevious();}} onNext={() => {pause();void playerNext();}} onPlay={() => { void play(); }} onPause={pause}
         onCopy={() => {void copyText(p.moves.join(' ')).then(() => notify(tx('common.copied')), () => notify(tx('common.error')));}}/>
       <Range
         label={tx('legacy.m255')}

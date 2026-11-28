@@ -422,62 +422,56 @@ export class Session {
     const request = ++this.solveGeneration;
     this.pause();
     this.patch({ solving: true, solveStatus: { key: 'motion.aligning' } });
-    this.motion.align(true);
-    await this.motion.settled();
-    if (!this.state.solving || request !== this.solveGeneration) return;
-    this.pause();
-    const initial = this.state.puzzle;
-    this.patch({
-      solving: true,
-      solveStatus: { key: 'solver.initializing' },
-      solveResult: null,
-    });
-    let worker: Worker;
-    try {
-      worker =
-        this.worker ??
-        new Worker(new URL('./solver.worker.ts', import.meta.url), {
-          type: 'module',
-        });
-      this.worker = worker;
-    } catch {
+    const failed = () => {
+      if (request !== this.solveGeneration) return;
       this.cancelSolve();
       this.notify('solver.failed');
-      return;
-    }
-    worker.onmessage = (event: MessageEvent<SolveResponse>) => {
-      if (this.worker !== worker) return;
-      const data = event.data;
-      if (data.type === 'progress') {
-        this.patch({ solveStatus: data.message });
-        return;
-      }
-      this.patch({ solving: false, solveStatus: null });
-      if (data.type === 'error') {
-        this.notify(data.key);
-        return;
-      }
-      if (this.state.puzzle !== initial) return;
-      const result = data.result;
+    };
+    try {
+      this.motion.align(true);
+      await this.motion.settled();
+      if (!this.state.solving || request !== this.solveGeneration) return;
+      this.pause();
+      const initial = this.state.puzzle;
       this.patch({
-        solveResult: { count: result.count, seconds: result.seconds },
+        solving: true,
+        solveStatus: { key: 'solver.initializing' },
+        solveResult: null,
       });
-      if (!result.moves.length) {
-        this.notify('solver.already');
-        return;
-      }
-      this.loadPlayer(result.moves, 'solution', result.stages);
-      void this.play();
-    };
-    worker.onerror = () => {
-      if (this.worker === worker) {
-        this.cancelSolve();
-        this.notify('solver.failed');
-      }
-    };
-    worker.postMessage({
-      id: this.def.id, state: initial, pictures, mode: 'standard', locale: i18n.language as Locale,
-    } satisfies SolveRequest);
+      const worker = this.worker ??= new Worker(new URL('./solver.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+      worker.onmessage = (event: MessageEvent<SolveResponse>) => {
+        if (this.worker !== worker) return;
+        const data = event.data;
+        if (data.type === 'progress') {
+          this.patch({ solveStatus: data.message });
+          return;
+        }
+        this.patch({ solving: false, solveStatus: null });
+        if (data.type === 'error') {
+          this.notify(data.key);
+          return;
+        }
+        if (this.state.puzzle !== initial) return;
+        const result = data.result;
+        this.patch({
+          solveResult: { count: result.count, seconds: result.seconds },
+        });
+        if (!result.moves.length) {
+          this.notify('solver.already');
+          return;
+        }
+        this.loadPlayer(result.moves, 'solution', result.stages);
+        void this.play();
+      };
+      worker.onerror = worker.onmessageerror = failed;
+      worker.postMessage({
+        id: this.def.id, state: initial, pictures, mode: 'standard', locale: i18n.language as Locale,
+      } satisfies SolveRequest);
+    } catch {
+      failed();
+    }
   }
 }
 const sessions = new Map<PuzzleId, Session>();
