@@ -36,13 +36,17 @@ export function useWorkspacePanel(
   solving: boolean,
   onModeChange: (mode: Mode) => void,
 ) {
-  const [open, setOpen] = useState(() => !matchMedia(phoneLayout).matches);
+  // A folded mobile panel mounts on its first visit and then keeps its drafts.
+  const [expanded, setOpen] = useState<boolean | null>(() =>
+    matchMedia(phoneLayout).matches ? null : true,
+  );
   const jumpRef = useRef<(mode: Mode, smooth?: boolean) => void>(() => {});
   return {
     mode,
     solving,
     onModeChange,
-    open,
+    open: expanded === true,
+    hasOpened: expanded !== null,
     setOpen,
     jumpRef,
     jump: (next: Mode, smooth = true) => jumpRef.current(next, smooth),
@@ -299,7 +303,7 @@ export default function WorkspacePanel({
           pending.current = null;
         }}
       >
-        {children}
+        {controller.hasOpened && children}
       </div>
     </aside>
   );

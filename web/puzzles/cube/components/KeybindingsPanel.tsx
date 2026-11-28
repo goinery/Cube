@@ -2,6 +2,7 @@ import { keyboardShortcut,formatShortcut } from '@/lib/workspace/keybindings';
 import { tx,useLanguage } from '@/lib/i18n';
 import { useState } from 'react';
 import { Keyboard,RotateCcw } from 'lucide-react';
+import ShortcutDisclosure from '@/components/workspace/ShortcutDisclosure';
 import { FACES } from '@/puzzles/cube/model';
 import { getState,settings,useCube } from '@/puzzles/cube/store';
 import {
@@ -11,6 +12,18 @@ shortcutLabels,
 type ShortcutAction,
 } from '@/puzzles/cube/keybindings';
 export default function KeybindingsPanel() {
+  useLanguage();
+  return (
+    <ShortcutDisclosure
+      className="keybindings-panel"
+      summary={<><Keyboard size={14} />{tx('legacy.m236')}</>}
+    >
+      <ShortcutFields />
+    </ShortcutDisclosure>
+  );
+}
+
+function ShortcutFields() {
   useLanguage();
   const s = useCube('settings', 'solving');
   const [recording, setRecording] = useState<ShortcutAction | null>(null);
@@ -70,12 +83,7 @@ export default function KeybindingsPanel() {
     );
   }
   return (
-    <details className="keybindings-panel">
-      <summary>
-        <Keyboard size={14} />
-        {tx('legacy.m236')}
-      </summary>
-      <></>
+    <>
       <div className="keybindings-grid">
         <span>{tx('legacy.m203')}</span>
         <span>90°</span>
@@ -114,6 +122,6 @@ export default function KeybindingsPanel() {
         <RotateCcw size={14} />
         {tx('legacy.m239')}
       </button>
-    </details>
+    </>
   );
 }

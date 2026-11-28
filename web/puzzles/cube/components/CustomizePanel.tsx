@@ -5,9 +5,6 @@ import { memo,useEffect,useRef,useState } from 'react';
 import {
 ImagePlus,
 Upload,
-Download,
-Save,
-FolderOpen,
 RotateCcw,
 Trash2,
 Unlink,
@@ -16,7 +13,6 @@ Type,
 import { PALETTES } from '@/lib/workspace/palettes';
 import { FACES,COLORS,FACE,type Face } from '@/puzzles/cube/model';
 import {
-defaultAppearance,
 defaultTransform,
 faceIds,
 groupBounds,
@@ -37,13 +33,7 @@ setAppearance,
 notify,
 cameraActions,
 } from '@/puzzles/cube/store';
-import {
-saveProject,
-readProject,
-loadProject,
-exportProject,
-importProject,
-} from '@/puzzles/cube/persistence';
+import ProjectPanel from './ProjectPanel';
 import { FaceGrid } from './FaceMaps';
 import { Range } from '@/components/workspace/Controls';
 import ImageTransformControls from './ImageTransformControls';
@@ -54,12 +44,9 @@ export default memo(function CustomizePanel() {
       'selected',
       'appearance',
       'editFace',
-      'busy',
       'solving',
-      'autoSave',
     ),
     upload = useRef<HTMLInputElement>(null),
-    importRef = useRef<HTMLInputElement>(null),
     preview = useRef<HTMLCanvasElement>(null),
     [loading, setLoading] = useState(false),
     [draft, setDraft] = useState<ImageDraft | null>(null),
@@ -98,6 +85,8 @@ export default memo(function CustomizePanel() {
         ctx.lineTo(c.width, i * 200);
         ctx.stroke();
       }
+    }).catch(() => {
+      if (active) notify(tx('art.failed'));
     });
     return () => {
       active = false;
@@ -230,7 +219,6 @@ export default memo(function CustomizePanel() {
         void addImage(new File([blob], 'text.png', { type: 'image/png' }));
     });
   }
-  const handleError = (e: unknown) => notify((e as Error).message);
   return (
     <>
       <div className="face-selector">
@@ -278,7 +266,6 @@ export default memo(function CustomizePanel() {
           {tx('legacy.m163')}
         </button>
       </div>
-      <></>
       <input
         ref={upload}
         type="file"
@@ -467,82 +454,7 @@ export default memo(function CustomizePanel() {
           }}
         />
       </section>
-      <section className="panel-section">
-        <div className="section-head">
-          <h3>{tx('legacy.m186')}</h3>
-          <span className={`tag${s.autoSave ? '' : ' off'}`}>
-            {tx('legacy.m187')}
-            {s.autoSave ? tx('legacy.m188') : tx('legacy.m189')}
-          </span>
-        </div>
-        <div className="project-actions">
-          <button
-            disabled={s.busy || s.solving}
-            onClick={() =>
-              void saveProject().then(
-                () => notify(tx('legacy.m190')),
-                handleError,
-              )
-            }
-          >
-            <Save size={16} />
-            {tx('legacy.m191')}
-          </button>
-          <button
-            disabled={s.busy || s.solving}
-            onClick={() =>
-              void readProject()
-                .then((p) => {
-                  if (p) {
-                    loadProject(p);
-                    notify(tx('legacy.m192'));
-                  } else notify(tx('legacy.m193'));
-                })
-                .catch(handleError)
-            }
-          >
-            <FolderOpen size={16} />
-            {tx('legacy.m194')}
-          </button>
-          <button onClick={exportProject}>
-            <Download size={16} />
-            {tx('legacy.m195')}
-          </button>
-          <button
-            disabled={s.busy || s.solving}
-            onClick={() => importRef.current?.click()}
-          >
-            <Upload size={16} />
-            {tx('legacy.m196')}
-          </button>
-        </div>
-        <input
-          ref={importRef}
-          type="file"
-          accept="application/json,.json"
-          hidden
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f)
-              void importProject(f).then(
-                () => notify(tx('legacy.m197')),
-                handleError,
-              );
-            e.target.value = '';
-          }}
-        />
-        <></>
-        <button
-          className="wide-button"
-          onClick={() => {
-            setAppearance(defaultAppearance());
-            notify(tx('legacy.m199'));
-          }}
-        >
-          {tx('legacy.m200')}
-          <RotateCcw size={15} />
-        </button>
-      </section>
+      <ProjectPanel />
       {draft && (
         <ImagePreviewDialog
           key={draft.group.id}

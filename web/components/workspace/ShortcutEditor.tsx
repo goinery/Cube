@@ -1,26 +1,37 @@
 import { useTranslation } from '@/lib/i18n';
 import { formatShortcut, keyboardShortcut } from '@/lib/workspace/keybindings';
+import ShortcutDisclosure from './ShortcutDisclosure';
 
-export default function ShortcutEditor({ bindings, actions = Object.keys(bindings), disabled, onChange, onConflict, onReset }: {
+interface EditorProps {
   bindings: Record<string, string>;
   actions?: string[];
   disabled: boolean;
   onChange: (bindings: Record<string, string>) => void;
   onConflict: () => void;
   onReset: () => void;
-}) {
+}
+
+export default function ShortcutEditor(props: EditorProps) {
+  const { t } = useTranslation();
+  return (
+    <ShortcutDisclosure className="puzzle-keybindings" summary={t('keys.title')}>
+      <ShortcutFields {...props} />
+    </ShortcutDisclosure>
+  );
+}
+
+function ShortcutFields({ bindings, actions = Object.keys(bindings), disabled, onChange, onConflict, onReset }: EditorProps) {
   const { t } = useTranslation();
   const labels: Record<string, string> = {
     undo: t('motion.undo'), redo: t('motion.redo'),
     playPause: t('keys.playPause'), exitPresentation: t('app.exitPresentation'),
   };
   return (
-    <details className="puzzle-keybindings">
-      <summary>{t('keys.title')}</summary>
+    <>
       {actions.map((action) => (
         <label key={action}>
           <span>{labels[action] || action}</span>
-          <input aria-label={action} readOnly disabled={disabled}
+          <input aria-label={labels[action] || action} readOnly disabled={disabled}
             value={bindings[action] ? formatShortcut(bindings[action]) : t('keys.unset')}
             onKeyDown={(event) => {
               event.stopPropagation();
@@ -37,6 +48,6 @@ export default function ShortcutEditor({ bindings, actions = Object.keys(binding
         </label>
       ))}
       <button className="secondary-button" disabled={disabled} onClick={onReset}>{t('keys.defaults')}</button>
-    </details>
+    </>
   );
 }
