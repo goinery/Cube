@@ -27,7 +27,7 @@ export function createSelectionOutlines(
   }
   return {
     outlines,
-    update(selected: readonly string[]) {
+    update(this: void, selected: readonly string[]) {
       const ids = new Set(selected);
       for (const [id, outline] of outlines) outline.visible = ids.has(id);
     },

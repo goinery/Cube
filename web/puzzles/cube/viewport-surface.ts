@@ -100,7 +100,7 @@ export function createCubeSurface(
     );
   }
   const selection = createSelectionOutlines(stickers);
-  const selectedOutlines = selection.outlines;
+  selection.update(getState().selected);
 
   function updateProjections(
     s: AppState,
@@ -211,7 +211,7 @@ export function createCubeSurface(
   return {
     mappingScene,
     projectionHits,
-    selectedOutlines,
+    updateSelection: selection.update,
     updateArt,
     updateProjections,
     get artVersion() {

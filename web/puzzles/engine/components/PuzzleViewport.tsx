@@ -8,6 +8,7 @@ import { buildPuzzle, facePoint } from '@/puzzles/engine/geometry';
 import { createSelectionOutlines } from '@/lib/rendering/selection';
 import { HiddenFaces } from '@/puzzles/engine/hidden-faces';
 import type { Session } from '@/puzzles/engine/session';
+import { createPuzzleLayout } from '@/puzzles/engine/viewport-layout';
 import { createPuzzleInteraction } from '@/puzzles/engine/viewport-interaction';
 import {
 lightRotation,
@@ -58,14 +59,6 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         mechanics.push(object);
     });
     const optimizer = createPuzzleOptimizer(renderer, def.id, mechanics, caps);
-    const boundsGroup = (root: T.Group) => {
-      const meshes: T.Mesh[] = [];
-      root.traverse((object) => { if (object instanceof T.Mesh) meshes.push(object); });
-      return { meshes, box: new T.Box3(), dirty: true };
-    };
-    const pieceBounds = model.models.map((piece) => boundsGroup(piece.root));
-    const coreBounds = boundsGroup(model.core);
-    const allBounds = [...pieceBounds, coreBounds];
     attachOptimizer(renderer, scene, key, optimizer);
     const grain = createPlasticGrain(renderer.capabilities.getMaxAnisotropy());
     model.capMaterials.forEach((material) => {
@@ -100,30 +93,15 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       ...model.caps.values(),
       ...model.models.map((m) => m.shell),
     ];
-    const homes = def.pieces.map((piece) => new T.Vector3(...piece.home)),
-      radials = homes.map((home) => home.clone().normalize()),
-      poses = homes.map(() => new T.Quaternion()),
-      modelBounds = new T.Box3(),
-      meshBounds = new T.Box3(),
-      surface = new T.Vector3();
-    let boundsDirty = true,
+    let optimizerDirty = true;
+    const layout = createPuzzleLayout(session, model, () => {
+      hiddenMaps.invalidateTiles();
       optimizerDirty = true;
-    let previousLayout: typeof session.state | undefined,
-      wasMoving = false;
-    const damp = (value: number, goal: number, rate: number, dt: number) => {
-      const next = T.MathUtils.damp(value, goal, rate, dt);
-      return Math.abs(next - goal) < 1e-6 ? goal : next;
-    };
-    let disposed = false,
-      art = -1,
-      artRequest = 0,
-      explode = session.state.settings.explode,
-      gap = session.state.settings.gap,
-      size = session.state.settings.size,
-      internal = session.state.settings.internal,
-      offset = session.state.settings.stickerOffset,
-      magnetWeight = Number(session.state.settings.showMagnets),
-      followFit = false;
+      renderer.shadowMap.needsUpdate = true;
+    });
+    const surface = new T.Vector3();
+    let disposed = false, art = -1, artRequest = 0, followFit = false;
+    let previousSelection: string[] | undefined;
     const loop = createFrameLoop(render),
       invalidate = loop.invalidate;
     function updateArt() {
@@ -177,125 +155,18 @@ export default function PuzzleViewport({ session }: { session: Session }) {
           }
         });
     }
-    function layout(now: number, dt: number) {
-      const state = session.state,
-        settings = state.settings;
-      const oldExplode = explode,
-        oldGap = gap,
-        oldSize = size,
-        oldInternal = internal,
-        oldOffset = offset,
-        oldMagnets = magnetWeight;
-      explode = damp(explode, settings.explode, 10, dt);
-      gap = damp(gap, settings.gap, 10, dt);
-      size = damp(size, settings.size, 10, dt);
-      internal = damp(internal, settings.internal, 10, dt);
-      offset = damp(offset, settings.stickerOffset, 10, dt);
-      magnetWeight = damp(magnetWeight, settings.showMagnets ? 1 : 0, 12, dt);
-      const separation = explode * 0.7,
-        inner = Math.max(0, explode - 1) * internal;
-      const partsChanged =
-        !previousLayout ||
-        oldExplode !== explode ||
-        oldInternal !== internal ||
-        oldOffset !== offset ||
-        oldMagnets !== magnetWeight;
-      const poseChanged =
-        !previousLayout ||
-        state.puzzle !== previousLayout.puzzle ||
-        state.motionVersion !== previousLayout.motionVersion ||
-        session.motion.moving ||
-        wasMoving;
-      const shapeChanged =
-        partsChanged || poseChanged || oldGap !== gap || oldSize !== size;
-      const transformAll = partsChanged || oldGap !== gap || oldSize !== size;
-      if (poseChanged) session.motion.writePoses(poses, now);
-      if (shapeChanged)
-        model.models.forEach((piece, i) => {
-          const home = homes[i],
-            pose = poses[i],
-            radial = radials[i];
-          if (!transformAll && piece.root.quaternion.equals(pose)) return;
-          pieceBounds[i].dirty = true;
-          piece.root.quaternion.copy(pose);
-          piece.root.position
-            .copy(home)
-            .addScaledVector(radial, separation + gap * 1.5)
-            .applyQuaternion(pose);
-          piece.root.scale.setScalar(size);
-          piece.root.updateMatrix();
-          if (partsChanged)
-            piece.parts.forEach((part) => {
-              part.object.position
-                .copy(part.base)
-                .addScaledVector(
-                  part.direction,
-                  inner * part.spread + (part.cap ? offset : 0),
-                );
-              if (part.magnet) {
-                part.object.scale.setScalar(magnetWeight);
-                part.object.visible = magnetWeight > 0.001;
-              }
-              part.object.updateMatrix();
-            });
-        });
-      if (partsChanged) {
-        coreBounds.dirty = true;
-        model.core.scale.setScalar(1 + inner * 0.18);
-        model.core.updateMatrix();
-      }
-      if (shapeChanged) {
-        hiddenMaps.invalidateTiles();
-        boundsDirty = optimizerDirty = true;
-        renderer.shadowMap.needsUpdate = true;
-      }
-      model.capMaterials.forEach((mat) => {
-        mat.roughness = damp(mat.roughness, settings.roughness, 10, dt);
-        mat.clearcoatRoughness = 0.07 + mat.roughness * 0.25;
-      });
-      if (state.selected !== previousLayout?.selected) selection.update(state.selected);
-      previousLayout = state;
-      wasMoving = session.motion.moving;
-      return (
-        Math.abs(explode - settings.explode) +
-          Math.abs(gap - settings.gap) +
-          Math.abs(size - settings.size) +
-          Math.abs(internal - settings.internal) +
-          Math.abs(offset - settings.stickerOffset) +
-          Math.abs(magnetWeight - (settings.showMagnets ? 1 : 0)) +
-          Math.abs(
-            (
-              model.caps.values().next().value!
-                .material as T.MeshPhysicalMaterial
-            ).roughness - settings.roughness,
-          ) >
-        0.0001
-      );
-    }
-    function updateBounds() {
-      if (!boundsDirty) return;
-      model.root.updateMatrixWorld();
-      modelBounds.makeEmpty();
-      for (const group of allBounds) {
-        if (group.dirty) {
-          group.box.makeEmpty();
-          for (const mesh of group.meshes)
-            group.box.union(meshBounds.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld));
-          group.dirty = false;
-        }
-        modelBounds.union(group.box);
-      }
-      modelBounds.getSize(surface);
-      boundsDirty = false;
-    }
     const previousLightRotation = new T.Quaternion(0, 0, 0, 0);
     let previousShadowRadius = -1;
     function render(now: number, dt: number) {
       if (disposed) return false;
       session.motion.tick(now, dt);
       updateArt();
-      const transitioning = layout(now, dt),
+      const transitioning = layout.update(now, dt),
         settings = session.state.settings;
+      if (previousSelection !== session.state.selected) {
+        previousSelection = session.state.selected;
+        selection.update(previousSelection);
+      }
       if (followFit) {
         fit(false);
         if (!transitioning) followFit = false;
@@ -356,8 +227,8 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         rig.updateMatrixWorld();
         renderer.shadowMap.needsUpdate = true;
       }
-      updateBounds();
-      const box = modelBounds;
+      const box = layout.bounds();
+      box.getSize(surface);
       const shadowRadius = Math.max(3, surface.length() / 2 + 0.5);
       if (shadowRadius !== previousShadowRadius) {
         previousShadowRadius = shadowRadius;
@@ -437,7 +308,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       objects: T.Object3D[] = [model.root],
       instant = false,
     ) {
-      updateBounds();
+      const modelBounds = layout.bounds();
       const box = new T.Box3();
       objects.forEach((object) =>
         box.union(
@@ -481,10 +352,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       invalidate();
     }
     function fit(reset = false, instant = false) {
-      followFit =
-        Math.abs(explode - session.state.settings.explode) +
-          Math.abs(internal - session.state.settings.internal) >
-        0.001;
+      followFit = layout.fitChanging();
       moveCamera(
         reset ? studio.initial.direction : camera.position.clone().sub(target),
         defaults.camera.occupancy,
@@ -564,7 +432,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         invalidate();
     });
     updateArt();
-    layout(performance.now(), 1);
+    layout.update(performance.now(), 1);
     fit(true, true);
     invalidate();
     return () => {

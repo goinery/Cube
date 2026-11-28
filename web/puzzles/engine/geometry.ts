@@ -1,290 +1,10 @@
 import { PUZZLE_DEFAULTS } from '@/puzzles/config';
 import * as T from 'three';
-import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { CAP_MITER_CLEARANCE,trimCapVertex } from '@/lib/rendering/cap-seams';
-import { bounds } from './appearance';
-import type { Definition,FaceDefinition,TileDefinition,V2 } from './types';
+import { capGeometry, facePoint, shellGeometry } from './piece-geometry';
+import { vec as v } from './math';
+import type { Definition, TileDefinition } from './types';
+export { capGeometry, facePoint } from './piece-geometry';
 
-const v = (p: number[]) => new T.Vector3(...p);
-export function facePoint(face: FaceDefinition, p: V2, depth = 0) {
-  return v(face.center)
-    .addScaledVector(v(face.right), p[0])
-    .addScaledVector(v(face.up), p[1])
-    .addScaledVector(v(face.normal), depth);
-}
-export function capGeometry(def: Definition, tile: TileDefinition) {
-  const face = def.faces.find((f) => f.id === tile.face)!,
-    home = v(def.pieces[tile.piece].home),
-    rect = bounds(face.outline),
-    extent = bounds(tile.outline),
-    origin = facePoint(face, tile.center),
-    right = v(face.right),
-    up = v(face.up),
-    faceNormal = v(face.normal);
-  const seams = def.faces
-    .filter((other) => other.id !== face.id)
-    .map((other) => {
-      const normal = v(other.normal).sub(faceNormal),
-        constant =
-          faceNormal.dot(v(face.center)) -
-          v(other.normal).dot(v(other.center)) +
-          CAP_MITER_CLEARANCE;
-      return new T.Plane(
-        new T.Vector3(
-          normal.dot(right),
-          normal.dot(up),
-          normal.dot(faceNormal),
-        ),
-        normal.dot(origin) + constant,
-      );
-    });
-  const count = tile.outline.length;
-  // The exposed lip and shallow crown follow the three-by-three profile.
-  // Keep the original back depth so the cap still seats on its chassis.
-  const rings = [
-    [0.968, -0.045],
-    [0.99, -0.041],
-    [1, -0.034],
-    [1, -0.026],
-    [0.997, -0.015],
-    [0.989, -0.005],
-    [0.976, 0.002],
-    [0.958, 0.005],
-    [0.82, 0.009],
-    [0.52, 0.013],
-  ];
-  const vertexCount = rings.length * count + 2;
-  const positions = new Float32Array(vertexCount * 3);
-  const uv = new Float32Array(vertexCount * 2);
-  const normals = new Float32Array(vertexCount * 3);
-  const colors = new Float32Array(vertexCount * 3);
-  const indices: number[] = [];
-  const point = new T.Vector3(), world = new T.Vector3();
-  const faceCenter = v(face.center);
-  const tangent = new T.Vector3(), profile = new T.Vector3();
-  const hx2 = Math.max(tile.center[0] - extent.x, extent.x + extent.w - tile.center[0]) ** 2;
-  const hy2 = Math.max(tile.center[1] - extent.y, extent.y + extent.h - tile.center[1]) ** 2;
-  let cursor = 0;
-  const vertex = (x: number, y: number, z: number, normal: T.Vector3) => {
-    point.set(x, y, z);
-    trimCapVertex(point, seams, normal);
-    x = tile.center[0] + point.x;
-    y = tile.center[1] + point.y;
-    world.copy(faceCenter).addScaledVector(right, x).addScaledVector(up, y)
-      .addScaledVector(faceNormal, z).sub(home).toArray(positions, cursor * 3);
-    uv[cursor * 2] = (x - rect.x) / rect.w;
-    uv[cursor * 2 + 1] = (y - rect.y) / rect.h;
-    world.copy(right).multiplyScalar(normal.x).addScaledVector(up, normal.y)
-      .addScaledVector(faceNormal, normal.z).normalize().toArray(normals, cursor * 3);
-    const shade = z < -0.026 ? 0.82 + ((z + 0.045) / 0.019) * 0.18 : 1;
-    colors.fill(shade, cursor * 3, cursor * 3 + 3);
-    cursor++;
-  };
-  for (const [ring, [scale, z]] of rings.entries())
-    for (const [index, p] of tile.outline.entries()) {
-      const x = (p[0] - tile.center[0]) * scale,
-        y = (p[1] - tile.center[1]) * scale;
-      const previous = tile.outline[(index + count - 1) % count],
-        next = tile.outline[(index + 1) % count],
-        lower = rings[Math.max(0, ring - 1)],
-        upper = rings[Math.min(rings.length - 1, ring + 1)];
-      tangent.set(
-          next[0] - previous[0],
-          next[1] - previous[1],
-          0,
-        );
-      profile.set(
-          (p[0] - tile.center[0]) * (upper[0] - lower[0]),
-          (p[1] - tile.center[1]) * (upper[0] - lower[0]),
-          upper[1] - lower[1],
-        );
-      const local = tangent.cross(profile).normalize();
-      let depth = z;
-      if (ring >= 7) {
-        depth = 0.005 + 0.01 * (1 - (x * x) / hx2) * (1 - (y * y) / hy2);
-        local
-          .set(
-            ((0.02 * x) / hx2) * (1 - (y * y) / hy2),
-            ((0.02 * y) / hy2) * (1 - (x * x) / hx2),
-            1,
-          )
-          .normalize();
-      }
-      vertex(x, y, depth, local);
-    }
-  for (let ring = 0; ring < rings.length - 1; ring++)
-    for (let i = 0; i < count; i++) {
-      const a = ring * count + i,
-        b = ring * count + ((i + 1) % count);
-      indices.push(a, b, a + count, b, b + count, a + count);
-    }
-  const center = cursor;
-  vertex(0, 0, 0.015, new T.Vector3(0, 0, 1));
-  for (let i = 0; i < count; i++)
-    indices.push(
-      (rings.length - 1) * count + i,
-      (rings.length - 1) * count + ((i + 1) % count),
-      center,
-    );
-  const back = cursor;
-  vertex(0, 0, -0.045, new T.Vector3(0, 0, -1));
-  for (let i = 0; i < count; i++) indices.push((i + 1) % count, i, back);
-  const geo = new T.BufferGeometry();
-  geo.setAttribute('position', new T.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new T.BufferAttribute(uv, 2));
-  geo.setIndex(indices);
-  geo.setAttribute('normal', new T.BufferAttribute(normals, 3));
-  geo.setAttribute('color', new T.BufferAttribute(colors, 3));
-  // Stay inside the raised cap so rounded edges and seams remain uncovered.
-  const occluderCenter = facePoint(face, tile.center, -0.026).sub(home);
-  geo.userData.occluder = tile.outline.map((_, i) =>
-    new T.Vector3()
-      .fromArray(positions, (3 * count + i) * 3)
-      .sub(occluderCenter)
-      .multiplyScalar(0.995)
-      .add(occluderCenter)
-      .toArray(),
-  );
-  geo.userData.occluderNormal = face.normal;
-  return geo;
-}
-function shellGeometry(def: Definition, pieceIndex: number, tiles: TileDefinition[]) {
-  const piece = def.pieces[pieceIndex],
-    home = v(piece.home),
-    points: T.Vector3[] = [],
-    normals: T.Vector3[] = [];
-  for (const tile of tiles) {
-    const face = def.faces.find((f) => f.id === tile.face)!,
-      origin = facePoint(face, tile.center),
-      right = v(face.right),
-      up = v(face.up),
-      faceNormal = v(face.normal);
-    const backingPlanes = def.faces
-      .filter((other) => other.id !== face.id)
-      .map((other) => {
-        const normal = v(other.normal);
-        return new T.Plane(
-          new T.Vector3(
-            normal.dot(right),
-            normal.dot(up),
-            normal.dot(faceNormal),
-          ),
-          normal.dot(origin) - normal.dot(v(other.center)) + 0.046,
-        );
-      });
-    normals.push(v(face.normal));
-    for (const p of tile.outline) {
-      const point = new T.Vector3(
-        p[0] - tile.center[0],
-        p[1] - tile.center[1],
-        -0.046,
-      );
-      trimCapVertex(point, backingPlanes, new T.Vector3());
-      const surface = facePoint(
-        face,
-        [tile.center[0] + point.x, tile.center[1] + point.y],
-        point.z,
-      );
-      points.push(
-        surface.clone().sub(home),
-        surface
-          .clone()
-          .multiplyScalar(piece.kind === 'corner' ? 0.76 : 0.83)
-          .sub(home),
-      );
-    }
-  }
-  const hull = new ConvexGeometry(points),
-    hp = hull.getAttribute('position'),
-    hn = hull.getAttribute('normal');
-  const axis = home.clone().normalize(),
-    right = new T.Vector3(0, 1, 0).cross(axis);
-  if (right.lengthSq() < 0.01) right.set(1, 0, 0);
-  right.normalize();
-  const up = axis.clone().cross(right);
-  const positions: number[] = [],
-    uv: number[] = [],
-    edges = new Map<
-      string,
-      { a: T.Vector3; b: T.Vector3; n: T.Vector3; count: number }
-    >();
-  const key = (p: T.Vector3) =>
-    p
-      .toArray()
-      .map((x) => Math.round(x * 1e6))
-      .join(',');
-  const coords = (p: T.Vector3) => {
-    const world = p.clone().add(home);
-    return [
-      (Math.atan2(p.dot(up), p.dot(right)) / Math.PI / 2) * 2,
-      world.dot(axis) * 0.8,
-    ] as V2;
-  };
-  const seats = def.faces.map((face) => ({
-    normal: v(face.normal),
-    distance: v(face.normal).dot(v(face.center)) - 0.046,
-  }));
-  const seatPoint = (point: T.Vector3) => {
-    const world = point.clone().add(home);
-    let scale = 1;
-    for (const { normal, distance } of seats) {
-      const projection = normal.dot(world);
-      if (projection > distance) scale = Math.min(scale, distance / projection);
-    }
-    // Inward wall thickness can cross a neighbouring cap seat at an edge.
-    return world.multiplyScalar(scale).sub(home);
-  };
-  const triangle = (a: T.Vector3, b: T.Vector3, c: T.Vector3) => {
-    const vertices = [a, b, c].map(seatPoint),
-      texture = vertices.map(coords);
-    if (
-      Math.max(...texture.map((p) => p[0])) -
-        Math.min(...texture.map((p) => p[0])) >
-      1
-    )
-      texture.forEach((p) => {
-        if (p[0] < 0) p[0] += 2;
-      });
-    vertices.forEach((p, i) => {
-      positions.push(...p.toArray());
-      uv.push(...texture[i]);
-    });
-  };
-  for (let i = 0; i < hp.count; i += 3) {
-    const n = new T.Vector3().fromBufferAttribute(hn, i);
-    if (normals.some((face) => face.dot(n) > 0.999)) continue;
-    const tri = [0, 1, 2].map((j) =>
-      new T.Vector3().fromBufferAttribute(hp, i + j),
-    );
-    triangle(tri[0], tri[1], tri[2]);
-    const inner = tri.map((p) => p.clone().addScaledVector(n, -0.025));
-    triangle(inner[2], inner[1], inner[0]);
-    for (let j = 0; j < 3; j++) {
-      const a = tri[j],
-        b = tri[(j + 1) % 3],
-        edgeKey = [key(a), key(b)].sort().join('|'),
-        old = edges.get(edgeKey);
-      if (old) old.count++;
-      else edges.set(edgeKey, { a, b, n, count: 1 });
-    }
-  }
-  for (const { a, b, n, count } of edges.values())
-    if (count === 1) {
-      const ai = a.clone().addScaledVector(n, -0.025),
-        bi = b.clone().addScaledVector(n, -0.025);
-      triangle(a, ai, b);
-      triangle(b, ai, bi);
-    }
-  hull.dispose();
-  const raw = new T.BufferGeometry();
-  raw.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-  raw.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
-  const geometry = mergeVertices(raw, 1e-5);
-  raw.dispose();
-  geometry.computeVertexNormals();
-  return geometry;
-}
 export function honeycombTexture(anisotropy: number) {
   const canvas = document.createElement('canvas');
   canvas.width = 384;
@@ -393,6 +113,7 @@ export function buildPuzzle(def: Definition, anisotropy: number) {
     materials = new Set<T.Material>(),
     geometries = new Set<T.BufferGeometry>();
   const honeycomb = honeycombTexture(anisotropy);
+  const capIndices = new Map<number, T.BufferAttribute>();
   const tilesByPiece = def.pieces.map((): TileDefinition[] => []);
   for (const tile of def.tiles) tilesByPiece[tile.piece].push(tile);
   const body = new T.MeshStandardMaterial({
@@ -427,6 +148,7 @@ export function buildPuzzle(def: Definition, anisotropy: number) {
     return g;
   };
   const shaft = shared(new T.CylinderGeometry(0.043, 0.043, 1, 16)),
+    diskGeometry = shared(new T.CylinderGeometry(0.12, 0.15, 0.07, 24)),
     magnet = shared(new T.CylinderGeometry(0.073, 0.073, 0.038, 24)),
     seat = shared(new T.CylinderGeometry(0.093, 0.097, 0.046, 24)),
     foot = shared(new T.TorusGeometry(0.12, 0.035, 8, 24)),
@@ -446,10 +168,7 @@ export function buildPuzzle(def: Definition, anisotropy: number) {
     rod.scale.y = 0.91;
     align(rod, axis);
     core.add(rod);
-    const disk = new T.Mesh(
-      shared(new T.CylinderGeometry(0.12, 0.15, 0.07, 24)),
-      accent,
-    );
+    const disk = new T.Mesh(diskGeometry, accent);
     disk.position.copy(axis).multiplyScalar(1.16);
     align(disk, axis);
     core.add(disk);
@@ -510,7 +229,7 @@ export function buildPuzzle(def: Definition, anisotropy: number) {
         capMaterials.set(face.id, material);
         materials.add(material);
       }
-      const mesh = new T.Mesh(shared(capGeometry(def, tile)), material);
+      const mesh = new T.Mesh(shared(capGeometry(def, tile, capIndices)), material);
       mesh.userData.tile = tile.id;
       part(mesh, new T.Vector3(), normal, 0.31, { cap: true });
       caps.set(tile.id, mesh);

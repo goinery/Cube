@@ -1,5 +1,5 @@
 import { tx,useLanguage } from '@/lib/i18n';
-import { memo,useEffect,useRef } from 'react';
+import { memo,useCallback,useEffect,useRef } from 'react';
 import {
 FACE,
 FACES,
@@ -16,7 +16,7 @@ type Appearance,
 } from '@/puzzles/cube/appearance';
 import { useCube,getState,selectSticker,cameraActions } from '@/puzzles/cube/store';
 import { tileRadii } from '@/puzzles/cube/geometry';
-import { useFaceOverlay } from '@/puzzles/cube/projection';
+import { trackFaceLabel, useVisibleFaces } from '@/puzzles/cube/projection';
 function StickerImage({ id, angle, appearance }: { id: string; angle: number; appearance: Appearance }) {
   const canvas = useRef<HTMLCanvasElement>(null),
     painted = useRef<{
@@ -79,6 +79,18 @@ const StickerTile = memo(function StickerTile({ item, appearance, selected }: {
   );
 });
 const homeFaces = facelets(solved());
+function ProjectionLabel({ face }: { face: Face }) {
+  const ref = useCallback((button: HTMLButtonElement | null) => {
+    if (button) return trackFaceLabel(face, button);
+  }, [face]);
+  return (
+    <button ref={ref} className="projection-label" onClick={() => cameraActions.face(face)}>
+      <b>{face}</b>
+      <span>{FACE[face].name}{tx('legacy.m203')}</span>
+      <span>↗</span>
+    </button>
+  );
+}
 export const FaceGrid = memo(function FaceGrid({
   face,
   home = false,
@@ -107,7 +119,7 @@ export const FaceGrid = memo(function FaceGrid({
 export default memo(function FaceMaps() {
   useLanguage();
   const s = useCube('view', 'presentation');
-  const { visible, anchors } = useFaceOverlay();
+  const visible = useVisibleFaces();
   if (s.view === 'normal' || s.presentation) return null;
   const faces =
     s.view === 'hidden'
@@ -116,24 +128,7 @@ export default memo(function FaceMaps() {
   if (s.view === 'hidden')
     return (
       <div className="projection-labels" aria-label={tx('legacy.m202')}>
-        {faces.map((face) => {
-          const a = anchors[face];
-          return a ? (
-            <button
-              key={face}
-              className="projection-label"
-              style={{ left: `${a.x}%`, top: `${a.y}%` }}
-              onClick={() => cameraActions.face(face)}
-            >
-              <b>{face}</b>
-              <span>
-                {FACE[face].name}
-                {tx('legacy.m203')}
-              </span>
-              <span>↗</span>
-            </button>
-          ) : null;
-        })}
+        {faces.map((face) => <ProjectionLabel key={face} face={face} />)}
       </div>
     );
   return (

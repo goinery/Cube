@@ -505,10 +505,3 @@ export function useSession(session: Session) {
     session.getSnapshot,
   );
 }
-export function useFaceAnchors(session: Session) {
-  return useSyncExternalStore(
-    session.subscribeToFaceAnchors,
-    session.getFaceAnchors,
-    session.getFaceAnchors,
-  );
-}

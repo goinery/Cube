@@ -15,6 +15,20 @@ export function clipGeometry(
   planes: T.Plane[],
   transform = new T.Matrix4(),
 ) {
+  if (!source.boundingBox) source.computeBoundingBox();
+  const bounds = source.boundingBox!.clone().applyMatrix4(transform);
+  const corner = new T.Vector3();
+  const cutPlanes = planes.filter((plane) => {
+    const { x, y, z } = plane.normal;
+    corner.set(
+      x >= 0 ? bounds.max.x : bounds.min.x,
+      y >= 0 ? bounds.max.y : bounds.min.y,
+      z >= 0 ? bounds.max.z : bounds.min.z,
+    );
+    return plane.distanceToPoint(corner) > 0;
+  });
+  // Parts entirely behind the cap planes can share the original mould.
+  if (!cutPlanes.length) return source;
   const positions = source.getAttribute('position'),
     normals = source.getAttribute('normal'),
     uvs = source.getAttribute('uv'),
@@ -64,7 +78,7 @@ export function clipGeometry(
       i += 3
     ) {
       let polygon = [read(i), read(i + 1), read(i + 2)];
-      for (const plane of planes) {
+      for (const plane of cutPlanes) {
         if (polygon.every((vertex) => plane.distanceToPoint(vertex.position) <= 0)) continue;
         const next: ClipVertex[] = [];
         for (let j = 0; j < polygon.length; j++) {

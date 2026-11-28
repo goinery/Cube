@@ -207,7 +207,7 @@ export default memo(function Viewport() {
       invalidate,
       () => disposed,
     );
-    const { mappingScene, selectedOutlines, updateArt } = surface;
+    const { mappingScene, updateArt } = surface;
     const optimizationOff =
       import.meta.env.DEV &&
       new URLSearchParams(location.search).get('renderOptimization') === 'off';
@@ -260,8 +260,7 @@ export default memo(function Viewport() {
       if (s.settings.quality !== previousState.settings.quality) applyQuality();
       if (s.selected !== previousState.selected) {
         optimizer?.invalidateVisibility();
-        for (const [id, o] of selectedOutlines)
-          o.visible = s.selected.includes(id);
+        surface.updateSelection(s.selected);
       }
       if (
         s.cube !== previousState.cube ||
@@ -357,6 +356,7 @@ export default memo(function Viewport() {
       targetOrientation.copy(destination.quaternion);
       invalidate();
     }
+    const previousCameraActions = { ...cameraActions };
     cameraActions.fit = () => {
       moveCameraToFit(
         camera.position.clone().sub(controls.target),
@@ -812,6 +812,7 @@ export default memo(function Viewport() {
     renderer.domElement.addEventListener('webglcontextlost', loss);
     return () => {
       i18n.off('languageChanged', localizeCanvas);
+      Object.assign(cameraActions, previousCameraActions);
       prepareTurn();
       disposed = true;
       alignment?.resolve();
@@ -830,9 +831,9 @@ export default memo(function Viewport() {
       if (drag) patch({ busy: false, dragging: false, currentMove: '' });
       renderer.domElement.removeEventListener('webglcontextlost', loss);
       const disposeResources = () => {
-        model.dispose();
         surface.dispose();
         optimizer?.dispose();
+        model.dispose();
         studio.dispose();
         renderer.dispose();
         renderer.forceContextLoss();

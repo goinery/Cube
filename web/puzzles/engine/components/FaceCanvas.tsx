@@ -1,10 +1,9 @@
-import { memo, useEffect, useRef, useSyncExternalStore } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { bounds, hitTile, paintFace } from '@/puzzles/engine/appearance';
 import { createFaceProjection } from '@/puzzles/engine/face-projection';
 import { unfoldedNet } from '@/puzzles/engine/layout';
 import {
   useSession,
-  useFaceAnchors,
   type Session,
 } from '@/puzzles/engine/session';
 import { useTranslation } from '@/lib/i18n';
@@ -77,17 +76,33 @@ export const FaceMaps = memo(function FaceMaps({
 });
 
 function HiddenFaceLabels({ session }: { session: Session }) {
-  const anchors = useFaceAnchors(session);
   const { t } = useTranslation();
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const faces = useSyncExternalStore(session.subscribeToFaceAnchors, () =>
+    Object.keys(session.getFaceAnchors()).join(' '),
+  );
+  useLayoutEffect(() => {
+    const position = () => {
+      const anchors = session.getFaceAnchors();
+      for (const [face, button] of buttons.current) {
+        const anchor = anchors[face];
+        if (!anchor) continue;
+        button.style.left = anchor.x + '%';
+        button.style.top = anchor.y + '%';
+        button.style.opacity = String(anchor.opacity);
+      }
+    };
+    position();
+    return session.subscribeToFaceAnchors(position);
+  }, [session, faces]);
   return (
     <div className="puzzle-hidden-labels">
-      {Object.entries(anchors || {}).map(([face, anchor]) => (
+      {faces && faces.split(' ').map((face) => (
         <button
           key={face}
-          style={{
-            left: anchor.x + '%',
-            top: anchor.y + '%',
-            opacity: anchor.opacity,
+          ref={(button) => {
+            if (button) buttons.current.set(face, button);
+            else buttons.current.delete(face);
           }}
           onClick={() => session.camera.face(face)}
           aria-label={t('puzzle.face', { face })}
