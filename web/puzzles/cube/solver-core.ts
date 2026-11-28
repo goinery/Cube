@@ -17,16 +17,16 @@ import { correctCenters } from './centers';
 import type { SolveMode, SolveOutput } from '../engine/solver-types';
 import type { Message, Stage } from '../engine/types';
 let initialized = false;
+const faceMoves = FACES.flatMap((face) => [face, face + "'", face + '2']);
 let nearby: Map<string, string[]> | undefined;
 function nearbySolutions() {
   if (nearby) return nearby;
   const table = new Map<string, string[]>();
-  const moves = FACES.flatMap((face) => [face, face + "'", face + '2']);
-  for (const first of moves) {
+  for (const first of faceMoves) {
     const state = new Cube().move(first);
     const undoFirst = inverseMove(first);
     table.set(state.asString(), [undoFirst]);
-    for (const second of moves) {
+    for (const second of faceMoves) {
       if (first[0] === second[0]) continue;
       const undoSecond = inverseMove(second);
       const key = state.move(second).asString();
@@ -36,6 +36,30 @@ function nearbySolutions() {
   }
   nearby = table;
   return table;
+}
+
+function shortSolution(facelets: string) {
+  const table = nearbySolutions();
+  const direct = table.get(facelets);
+  if (direct) return direct;
+  const cube = Cube.fromString(facelets);
+  // Search one turn before two so a shorter intersection always wins.
+  for (const first of faceMoves) {
+    const tail = table.get(cube.move(first).asString());
+    if (tail) return [first, ...tail];
+    cube.move(inverseMove(first));
+  }
+  for (const first of faceMoves) {
+    cube.move(first);
+    for (const second of faceMoves) {
+      if (first[0] === second[0]) continue;
+      const tail = table.get(cube.move(second).asString());
+      if (tail) return [first, second, ...tail];
+      cube.move(inverseMove(second));
+    }
+    cube.move(inverseMove(first));
+  }
+  return null;
 }
 export function solveState(
   initial: CubeState,
@@ -108,7 +132,7 @@ export function solveState(
     }
   } else if (!isSolved(cube)) {
     const faceletState = toFaceletString(cube);
-    const direct = nearbySolutions().get(faceletState);
+    const direct = shortSolution(faceletState);
     if (direct) {
       moves.push(...direct);
     } else {

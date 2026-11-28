@@ -1,16 +1,16 @@
-import { apply,inverseMove,rotatePoint,solved } from './model';
-import type { Definition,PuzzleState } from './types';
+import { apply, inverseMove, rotatePoint, solved } from './model';
+import type { Definition, PuzzleState } from './types';
 const near = (a: number[], b: number[]) =>
   a.every((v, i) => Math.abs(v - b[i]) < 1e-5);
-function permutation(def: Definition, state: PuzzleState, pieces: number[]) {
-  return pieces.map((i) =>
-    pieces.findIndex((j) =>
-      near(
-        rotatePoint(def, state.rotations[i], def.pieces[i].anchor),
-        def.pieces[j].anchor,
-      ),
-    ),
-  );
+export function piecePermutation(
+  def: Definition,
+  state: PuzzleState,
+  pieces: number[],
+) {
+  return pieces.map((i) => {
+    const position = rotatePoint(def, state.rotations[i], def.pieces[i].anchor);
+    return pieces.findIndex((j) => near(position, def.pieces[j].anchor));
+  });
 }
 const seeds: Record<string, string> = {
   wing: "R U 2R U' R' U 2R' U'",
@@ -19,7 +19,7 @@ const seeds: Record<string, string> = {
   't-center': "R 2U 3R 2U' R' 2U 3R' 2U'",
 };
 type Cycle = { a: number; b: number; c: number; word: string[] };
-type CycleTable = { pieces: number[]; cycles: Cycle[] };
+type CycleTable = { cycles: Cycle[]; transfers: number[][] };
 const tables = new Map<string, CycleTable>();
 const cycleKey = (a: number, b: number, c: number) =>
   a < b && a < c
@@ -27,16 +27,15 @@ const cycleKey = (a: number, b: number, c: number) =>
     : b < c
       ? (b * 24 + c) * 24 + a
       : (c * 24 + a) * 24 + b;
-function cycleTable(def: Definition, kind: string) {
+function cycleTable(def: Definition, kind: string, pieces: number[]) {
   const key = def.id + kind,
     cached = tables.get(key);
   if (cached) return cached;
-  const pieces = def.pieces.flatMap((p, i) => (p.kind === kind ? [i] : []));
   const seed = seeds[kind].split(' '),
     result = apply(def, solved(def), seed);
   if (result.rotations.some((r, i) => r && !pieces.includes(i)))
     throw new Error('solver.invalid');
-  const perm = permutation(def, result, pieces),
+  const perm = piecePermutation(def, result, pieces),
     a = perm.findIndex((p, i) => p !== i),
     b = perm[a],
     c = perm[b];
@@ -44,104 +43,147 @@ function cycleTable(def: Definition, kind: string) {
     throw new Error('solver.invalid');
   const generators = def.primitiveMoves.flatMap((m) => [m, m + "'", m + '2']);
   const permutations = generators.map((m) =>
-    permutation(def, apply(def, solved(def), [m]), pieces),
+    piecePermutation(def, apply(def, solved(def), [m]), pieces),
   );
-  const words = new Map<number, string[]>(),
-    queue: [[number, number, number], string[]][] = [[[a, b, c], seed]];
-  words.set(cycleKey(a, b, c), seed);
-  for (let i = 0; i < queue.length; i++) {
-    const [cycle, word] = queue[i];
+  const cycles: Cycle[] = [];
+  const seen = new Uint8Array(24 ** 3);
+  const enqueue = (a: number, b: number, c: number, word: string[]) => {
+    seen[cycleKey(a, b, c)] = 1;
+    cycles.push({ a, b, c, word });
+  };
+  enqueue(a, b, c, seed);
+  const undo = generators.map((token) => inverseMove(def, token));
+  for (let i = 0; i < cycles.length; i++) {
+    const cycle = cycles[i];
     for (let g = 0; g < generators.length; g++) {
-      const next = cycle.map((v) => permutations[g][v]) as [
-          number,
-          number,
-          number,
-        ],
-        key = cycleKey(...next);
-      if (words.has(key)) continue;
-      const newWord = [inverseMove(def, generators[g]), ...word, generators[g]];
-      words.set(key, newWord);
-      queue.push([next, newWord]);
+      const permutation = permutations[g];
+      const a = permutation[cycle.a],
+        b = permutation[cycle.b],
+        c = permutation[cycle.c];
+      if (!seen[cycleKey(a, b, c)])
+        enqueue(a, b, c, [undo[g], ...cycle.word, generators[g]]);
     }
   }
-  if (words.size !== 4048) throw new Error('solver.invalid');
-  const cycles = Array.from(words, ([key, word]) => ({
-    a: Math.floor(key / 576),
-    b: Math.floor(key / 24) % 24,
-    c: key % 24,
-    word: simplifyMoves(def, word),
-  }));
-  const table = { pieces, cycles };
+  if (cycles.length !== 4048) throw new Error('solver.invalid');
+  const transfers = Array.from({ length: 24 * 24 }, () => [] as number[]);
+  cycles.forEach((cycle, i) => {
+    const { a, b, c } = cycle;
+    transfers[a * 24 + b].push(i);
+    transfers[b * 24 + c].push(i);
+    transfers[c * 24 + a].push(i);
+    cycle.word = simplifyMoves(def, cycle.word);
+  });
+  const table = { cycles, transfers };
   tables.set(key, table);
   return table;
 }
+type Turn = { token: string; base: string; axis: string; power: number };
+const turnTables = new WeakMap<Definition, Map<string, Turn>>();
+const opposite: Record<string, string> = {
+  R: 'L',
+  L: 'R',
+  U: 'D',
+  D: 'U',
+  F: 'B',
+  B: 'F',
+};
+
+function parseTurn(def: Definition, token: string): Turn {
+  if (def.id !== 'megaminx') {
+    const layer = /^(\d+)([URFDLB])(2'?|')?$/.exec(token);
+    if (layer && Number(layer[1]) > Math.ceil(def.order / 2)) {
+      const depth = def.order + 1 - Number(layer[1]);
+      const suffix = layer[3]?.startsWith('2')
+        ? '2'
+        : layer[3] === "'"
+          ? ''
+          : "'";
+      token = (depth === 1 ? '' : depth) + opposite[layer[2]] + suffix;
+    }
+  }
+  const [, base, suffix] = /^(.*?)(2'?|')?$/.exec(token)!;
+  const power =
+    suffix === "2'" ? -2 : suffix === '2' ? 2 : suffix === "'" ? -1 : 1;
+  const axis = base
+    .replace(/[0-9w']/g, '')
+    .replace(/[RLxM]/, 'x')
+    .replace(/[UDyE]/, 'y')
+    .replace(/[FBzS]/, 'z');
+  return { token, base, axis, power };
+}
+
 export function simplifyMoves(def: Definition, moves: string[]) {
-  const result: string[] = [];
-  const order = def.id === 'megaminx' ? 5 : 4;
-  const opposite: Record<string, string> = {
-    R: 'L',
-    L: 'R',
-    U: 'D',
-    D: 'U',
-    F: 'B',
-    B: 'F',
+  let table = turnTables.get(def);
+  if (!table) {
+    table = new Map();
+    turnTables.set(def, table);
+  }
+  const turnFor = (token: string) => {
+    let turn = table.get(token);
+    if (!turn) {
+      turn = parseTurn(def, token);
+      table.set(token, turn);
+    }
+    return turn;
   };
-  const axis = (token: string) =>
-    token
-      .replace(/[0-9w']/g, '')
-      .replace(/[RLxM]/, 'x')
-      .replace(/[UDyE]/, 'y')
-      .replace(/[FBzS]/, 'z');
-  for (let token of moves) {
-    if (order === 4) {
-      const layer = token.match(/^(\d+)([URFDLB])(2'?|')?$/);
-      if (layer && Number(layer[1]) > Math.ceil(def.order / 2)) {
-        const depth = def.order + 1 - Number(layer[1]);
-        token =
-          (depth === 1 ? '' : depth) +
-          opposite[layer[2]] +
-          (layer[3]?.startsWith('2') ? '2' : layer[3] === "'" ? '' : "'");
+  const result: Turn[] = [];
+  const order = def.id === 'megaminx' ? 5 : 4;
+  for (const token of moves) {
+    const turn = turnFor(token);
+    let i = result.length - 1;
+    while (
+      order === 4 &&
+      i >= 0 &&
+      result[i].axis === turn.axis &&
+      result[i].base !== turn.base
+    )
+      i--;
+    if (i < 0 || result[i].base !== turn.base) {
+      result.push(turn);
+      continue;
+    }
+    const power = (result[i].power + turn.power + order) % order;
+    if (power === 0) result.splice(i, 1);
+    else {
+      const suffix =
+        power === 1 ? '' : power === 2 ? '2' : power === order - 1 ? "'" : "2'";
+      result[i] = turnFor(turn.base + suffix);
+    }
+  }
+  return result.map((turn) => turn.token);
+}
+
+function bestCycle(
+  { cycles, transfers }: CycleTable,
+  home: number[],
+  at: Uint8Array,
+) {
+  let best = -1;
+  let score = 0;
+  // A positive gain must put at least one correct piece or color into a wrong slot.
+  for (let to = 0; to < 24; to++) {
+    if (home[to] === at[to]) continue;
+    for (let from = 0; from < 24; from++) {
+      if (at[from] !== home[to]) continue;
+      for (const i of transfers[from * 24 + to]) {
+        const { a, b, c, word } = cycles[i];
+        const gain =
+          Number(home[b] === at[a]) +
+          Number(home[c] === at[b]) +
+          Number(home[a] === at[c]) -
+          Number(home[a] === at[a]) -
+          Number(home[b] === at[b]) -
+          Number(home[c] === at[c]);
+        const value = gain / word.length;
+        if (value > score || (value === score && i < best)) {
+          best = i;
+          score = value;
+        }
       }
     }
-    const match = token.match(/^(.*?)(2'?|')?$/)!;
-    const base = match[1],
-      turns =
-        match[2] === "2'"
-          ? -2
-          : match[2] === '2'
-            ? 2
-            : match[2] === "'"
-              ? -1
-              : 1;
-    let index = result.length - 1;
-    if (order === 4)
-      while (
-        index >= 0 &&
-        axis(result[index]) === axis(token) &&
-        result[index].match(/^(.*?)(2'?|')?$/)![1] !== base
-      )
-        index--;
-    const previous = result[index]?.match(/^(.*?)(2'?|')?$/);
-    if (previous?.[1] === base) {
-      result.splice(index, 1);
-      const a =
-        previous[2] === "2'"
-          ? -2
-          : previous[2] === '2'
-            ? 2
-            : previous[2] === "'"
-              ? -1
-              : 1;
-      const n = (((a + turns) % order) + order) % order;
-      if (n)
-        result.splice(
-          index,
-          0,
-          base + (n === 1 ? '' : n === order - 1 ? "'" : n === 2 ? '2' : "2'"),
-        );
-    } else result.push(token);
   }
-  return result;
+  if (best < 0) throw new Error('solver.invalid');
+  return cycles[best];
 }
 
 /** Choose short three-cycles by how many correct pieces/colors they restore. */
@@ -151,46 +193,29 @@ export function solveOrbit(
   kind: string,
   pictures: boolean,
 ) {
-  const table = cycleTable(def, kind),
-    p = permutation(def, state, table.pieces);
-  const at = Array.from({ length: 24 }, () => 0);
-  p.forEach((slot, home) => (at[slot] = home));
-  const faces = table.pieces.map(
-    (piece) => def.tiles.find((t) => t.piece === piece)!.face,
+  const pieces = def.pieces.flatMap((piece, i) =>
+    piece.kind === kind ? [i] : [],
   );
-  const correct = (slot: number, home: number) =>
+  if (pieces.every((i) => state.rotations[i] === 0)) return [];
+  const p = piecePermutation(def, state, pieces);
+  const home =
     pictures || !kind.includes('center')
-      ? slot === home
-      : faces[slot] === faces[home];
+      ? pieces
+      : pieces.map((piece) => {
+          const face = def.tiles.find((t) => t.piece === piece)!.face;
+          return def.faces.findIndex((f) => f.id === face);
+        });
+  const at = new Uint8Array(24);
+  p.forEach((slot, i) => (at[slot] = home[i]));
+  const aligned = () => at.every((value, slot) => value === home[slot]);
+  if (aligned()) return [];
+  const table = cycleTable(def, kind, pieces);
   const result: string[] = [];
-  for (
-    let n = 0;
-    n < 24 && at.some((home, slot) => !correct(slot, home));
-    n++
-  ) {
-    let best: Cycle | undefined,
-      score = 0;
-    for (const cycle of table.cycles) {
-      const { a, b, c, word } = cycle;
-      const gain =
-        Number(correct(b, at[a])) +
-        Number(correct(c, at[b])) +
-        Number(correct(a, at[c])) -
-        Number(correct(a, at[a])) -
-        Number(correct(b, at[b])) -
-        Number(correct(c, at[c]));
-      const value = gain / word.length;
-      if (value > score) {
-        best = cycle;
-        score = value;
-      }
-    }
-    if (!best) throw new Error('solver.invalid');
-    const { a, b, c, word } = best;
+  for (let n = 0; n < 24 && !aligned(); n++) {
+    const { a, b, c, word } = bestCycle(table, home, at);
     [at[a], at[b], at[c]] = [at[c], at[a], at[b]];
     result.push(...word);
   }
-  if (at.some((home, slot) => !correct(slot, home)))
-    throw new Error('solver.failed');
+  if (!aligned()) throw new Error('solver.failed');
   return result;
 }

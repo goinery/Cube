@@ -1,20 +1,21 @@
 import { generatorPermutations,reduce444 } from '@/lib/vendor/tpr444/solver';
 import { apply,solved,rotatePoint } from '../engine/model';
+import { piecePermutation } from '../engine/orbit-solver';
 import { solved as cubeSolved,uprightMoves,type Basis,type Vec } from '../cube/model';
 import { solveState } from '../cube/solver-core';
 import type { Definition,PuzzleState } from '../engine/types';
 const near=(a:number[],b:number[])=>a.every((v,i)=>Math.abs(v-b[i])<1e-5);
-let maps:Record<string,{pieces:number[];mapping:number[]}>|null=null;
+type OrbitMaps = Record<string, { pieces: number[]; mapping: number[] }>;
+let maps: OrbitMaps | null = null;
 export function solveFourColor(def:Definition,state:PuzzleState, upright = false) {
-  const generators=generatorPermutations() as {token:string;corner:number[];wing:number[];center:number[]}[];
   if(!maps){
-    maps={};
+    const generators=generatorPermutations() as {token:string;corner:number[];wing:number[];center:number[]}[];
+    const home = solved(def);
+    const moved = generators.map(({token}) => apply(def, home, [token]));
+    const built: OrbitMaps = {};
     for(const kind of ['corner','wing','center'] as const){
       const pieces=def.pieces.flatMap((p,i)=>p.kind===kind?[i]:[]);
-      const permutations=generators.map(g=>{
-        const moved=apply(def,solved(def),[g.token]);
-        return pieces.map(i=>pieces.findIndex(j=>near(rotatePoint(def,moved.rotations[i],def.pieces[i].anchor),def.pieces[j].anchor)));
-      });
+      const permutations=moved.map((state) => piecePermutation(def, state, pieces));
       let mapping:number[]|null=null;
       for(let seed=0;seed<pieces.length&&!mapping;seed++){
         const table=pieces.map(()=>-1),queue=[0];table[0]=seed;let valid=true;
@@ -24,14 +25,15 @@ export function solveFourColor(def:Definition,state:PuzzleState, upright = false
         }
         if(valid&&new Set(table).size===pieces.length)mapping=table;
       }
-      if(!mapping)throw new Error('solver.invalid');maps[kind]={pieces,mapping};
+      if(!mapping)throw new Error('solver.invalid');
+      built[kind]={pieces,mapping};
     }
+    maps = built;
   }
   const input={} as Record<'corner'|'wing'|'center',number[]>;
   for(const kind of ['corner','wing','center'] as const){
     const {pieces,mapping}=maps[kind];const values=Array.from({ length: pieces.length }, () => 0);
-    pieces.forEach((i,home)=>{
-      const current=pieces.findIndex(j=>near(rotatePoint(def,state.rotations[i],def.pieces[i].anchor),def.pieces[j].anchor));
+    piecePermutation(def, state, pieces).forEach((current,home)=>{
       values[mapping[current]]=kind==='center'?Math.floor(mapping[home]/4):mapping[home];
     });input[kind]=values;
   }

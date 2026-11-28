@@ -9,6 +9,7 @@ loadPlayer,
 play,
 pause,
 getState,
+type AppState,
 } from '@/puzzles/cube/store';
 import { checkBeforeSolve,type Preflight } from '@/puzzles/cube/preflight';
 import type { CubeState } from '@/puzzles/cube/model';
@@ -71,14 +72,36 @@ export default memo(function SolverPanel() {
     worker.current = null;
     finishSolve();
   }
+  function getWorker() {
+    if (worker.current) return worker.current;
+    const w = new Worker(new URL('../../engine/solver.worker.ts', import.meta.url), { type: 'module' });
+    const failed = () => {
+      if (worker.current !== w) return;
+      cancel();
+      notify(tx('solver.failed'));
+    };
+    w.addEventListener('error', failed);
+    w.addEventListener('messageerror', failed);
+    worker.current = w;
+    return w;
+  }
   async function solve() {
     if (getState().solving || getState().busy) return;
     const request = ++solveGeneration.current;
     pause();
     patch({ solving: true, solveStatus: tx('motion.aligning') });
-    await alignCube();
-    if (!getState().solving || request !== solveGeneration.current) return;
-    const current = getState();
+    try {
+      await alignCube();
+      if (getState().solving && request === solveGeneration.current)
+        startSolve(getState());
+    } catch {
+      if (request === solveGeneration.current) {
+        cancel();
+        notify(tx('solver.failed'));
+      }
+    }
+  }
+  function startSolve(current: AppState) {
     const report = checkBeforeSolve(
       current.cube,
       current.history,
@@ -101,26 +124,14 @@ export default memo(function SolverPanel() {
       return;
     }
     setBlocked(null);
-    pause();
     patch({ solving: true, solveStatus: tx('solver.initializing') });
     setResult(null);
-    let w: Worker;
-    try {
-      w = worker.current ?? new Worker(
-        new URL('../../engine/solver.worker.ts', import.meta.url),
-        { type: 'module' },
-      );
-    } catch {
-      cancel();
-      notify(tx('solver.failed'));
-      return;
-    }
-    worker.current = w;
+    const w = getWorker();
     timer.current = setTimeout(() => {
       cancel();
       notify(tx('solver.timeout'));
     }, 60000);
-    w.onmessage = (e: MessageEvent<SolveResponse>) => {
+    const receive = (e: MessageEvent<SolveResponse>) => {
       if (worker.current !== w) return;
       if (e.data.type === 'progress') patch({ solveStatus: tx(e.data.message.key, e.data.message.params) });
       else if (e.data.type === 'error') {
@@ -128,7 +139,7 @@ export default memo(function SolverPanel() {
         notify(tx(e.data.key));
       } else if (e.data.type === 'result') {
         const r = e.data.result;
-        w.onmessage = null;
+        w.removeEventListener('message', receive);
         finishSolve();
         setResult(r);
         if (!r.moves.length) {
@@ -158,11 +169,7 @@ export default memo(function SolverPanel() {
         );
       }
     };
-    w.onerror = () => {
-      if (worker.current !== w) return;
-      cancel();
-      notify(tx('solver.failed'));
-    };
+    w.addEventListener('message', receive);
     w.postMessage({
       id: 'cube',
       state: current.cube,

@@ -15,7 +15,6 @@ import {
 apply,
 definition,
 inverseMove,
-moveSpec,
 parseAlgorithm,
 solved,
 } from './model';
@@ -512,35 +511,4 @@ export function useFaceAnchors(session: Session) {
     session.getFaceAnchors,
     session.getFaceAnchors,
   );
-}
-export function simplify(def: Definition, moves: string[]) {
-  const result: string[] = [];
-  for (const token of moves) {
-    const last = result.at(-1);
-    if (last && inverseMove(def, last) === token) {
-      result.pop();
-      continue;
-    }
-    if (last && moveSpec(def, last).key === moveSpec(def, token).key) {
-      const a = moveSpec(def, last),
-        b = moveSpec(def, token),
-        cycle = Math.round((2 * Math.PI) / def.step),
-        power =
-          ((Math.round(-(a.angle + b.angle) / def.step) % cycle) + cycle) %
-          cycle;
-      result.pop();
-      if (power)
-        result.push(
-          a.key +
-            (power === 1
-              ? ''
-              : power === cycle - 1
-                ? "'"
-                : power === 2
-                  ? '2'
-                  : "2'"),
-        );
-    } else result.push(token);
-  }
-  return result;
 }

@@ -257,21 +257,33 @@ export function scramble(length = 25): string[] {
   }
   return moves;
 }
+const uprightPaths = new Map<string, string[]>([[FACES.join(''), []]]);
 export function uprightMoves(state: CubeState): string[] {
-  const q: {
-      state: CubeState;
-      moves: string[];
-    }[] = [{ state, moves: [] }],
-    seen = new Set<string>();
-  while (q.length) {
-    const item = q.shift()!,
-      fs = facelets(item.state),
-      key = FACES.map((f) => fs[f][4].sticker.face).join('');
-    if (key === FACES.join('')) return item.moves;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    for (const m of ['x', 'y', 'z'])
-      q.push({ state: turn(item.state, m), moves: [...item.moves, m] });
+  const fs = facelets(state);
+  const frame = FACES.map((face) => fs[face][4].sticker.face).join('');
+  if (uprightPaths.size === 1 && !uprightPaths.has(frame)) {
+    const turns = ['x', 'y', 'z'].map((token) => {
+      const { axis, turns } = moveSpec(token);
+      const faces = FACES.map((face) => {
+        const normal = rotate(FACE[face].n, axis, turns);
+        return FACES.findIndex((target) => equal(FACE[target].n, normal));
+      });
+      return { token, faces };
+    });
+    // For a rotation sending face i to j, the frame it solves has colour j at i.
+    const queue = [{ destinations: FACES.map((_, i) => i), moves: [] as string[] }];
+    for (const { destinations, moves } of queue) {
+      for (const turn of turns) {
+        const next = destinations.map((face) => turn.faces[face]);
+        const key = next.map((i) => FACES[i]).join('');
+        if (uprightPaths.has(key)) continue;
+        const path = [...moves, turn.token];
+        uprightPaths.set(key, path);
+        queue.push({ destinations: next, moves: path });
+      }
+    }
   }
-  throw new Error(tx('legacy.m441'));
+  const path = uprightPaths.get(frame);
+  if (!path) throw new Error(tx('legacy.m441'));
+  return path.slice();
 }

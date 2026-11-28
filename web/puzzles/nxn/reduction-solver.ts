@@ -1,22 +1,39 @@
-import { solved as cubeSolved,type Basis,type Vec } from '../cube/model';
+import { solved as cubeSolved, type Basis, type Vec } from '../cube/model';
 import { solveState } from '../cube/solver-core';
-import { apply,rotatePoint,pictureSolved,colorSolved } from '../engine/model';
+import { apply, rotatePoint } from '../engine/model';
 import { solveFourColor } from './four-phase';
 import { solveFiveSkeleton } from './five-reduction';
-import { solveOrbit,simplifyMoves } from '../engine/orbit-solver';
-import type { Definition,Message,PuzzleState,Stage } from '../engine/types';
-const near = (a: number[], b: number[]) =>
-  a.every((v, i) => Math.abs(v - b[i]) < 1e-5);
+import { solveOrbit } from '../engine/orbit-solver';
+import type { Definition, Message, PuzzleState, Stage } from '../engine/types';
+function fiveProjection(def: Definition) {
+  const rim = def.order - 1;
+  const byAnchor = new Map(def.pieces.map((p, i) => [p.anchor.join(','), i]));
+  const three = cubeSolved();
+  const representatives = three.map((p) =>
+    byAnchor.get(p.home.map((v) => v * rim).join(','))!,
+  );
+  // Every wing and movable center belongs to a middle edge or fixed center.
+  const groups = def.pieces.map((p) =>
+    byAnchor.get(p.anchor.map((v) => (Math.abs(v) === rim ? v : 0)).join(','))!,
+  );
+  return { three, representatives, groups };
+}
+const projections = new WeakMap<
+  Definition,
+  ReturnType<typeof fiveProjection>
+>();
+function projectionFor(def: Definition) {
+  let projection = projections.get(def);
+  if (!projection) {
+    projection = fiveProjection(def);
+    projections.set(def, projection);
+  }
+  return projection;
+}
 function reducedThree(def: Definition, state: PuzzleState) {
-  return cubeSolved().map((piece) => {
-    const index = def.pieces.findIndex((p) =>
-      near(
-        p.anchor,
-        piece.home.map((x) => x * (def.order - 1)),
-      ),
-    );
-    if (index < 0) throw new Error('solver.invalid');
-    const rotation = state.rotations[index];
+  const { three, representatives } = projectionFor(def);
+  return three.map((piece, i) => {
+    const rotation = state.rotations[representatives[i]];
     return {
       ...piece,
       pos: rotatePoint(def, rotation, piece.home).map(Math.round) as Vec,
@@ -44,6 +61,15 @@ export async function solveReduction(
     state = apply(def, state, sequence);
   };
   progress({ key: 'solver.reducing' });
+  if (def.order === 5) {
+    const { groups } = projectionFor(def);
+    // Outer turns and whole-cube rotations preserve each of these groups.
+    if (state.rotations.every((r, i) => r === state.rotations[groups[i]]))
+      return {
+        moves: solveState(reducedThree(def, state), 'standard', pictures).moves,
+        stages: [] as Stage[],
+      };
+  }
   if (def.order === 4) add(solveFourColor(def, state, pictures));
   else add(solveFiveSkeleton(def, state));
   if (pictures && def.order === 5)
@@ -60,7 +86,5 @@ export async function solveReduction(
     progress({ key: 'solver.orbit', params: { kindKey: `puzzle.${kind}` } });
     add(solveOrbit(def, state, kind, pictures));
   }
-  if (!(pictures ? pictureSolved(def, state) : colorSolved(def, state)))
-    throw new Error('solver.failed');
-  return { moves: simplifyMoves(def, moves), stages: [] as Stage[] };
+  return { moves, stages: [] as Stage[] };
 }

@@ -21,22 +21,11 @@ function edgeTable(def: Definition): EdgeTable {
   const pieces = def.pieces.flatMap((p, i) => (p.kind === 'edge' ? [i] : [])),
     representative = pieces[0];
   // Each group element is one of 24 oriented edge positions, not just a slot.
-  const homes = pieces.map((i) =>
-    def.group.quaternions.findIndex((_, g) =>
-      near(
-        rotatePoint(def, g, def.pieces[representative].anchor),
-        def.pieces[i].anchor,
-      ),
-    ),
-  );
-  const slots = def.group.quaternions.map((_, g) =>
-    pieces.findIndex((i) =>
-      near(
-        rotatePoint(def, g, def.pieces[representative].anchor),
-        def.pieces[i].anchor,
-      ),
-    ),
-  );
+  const slots = def.group.quaternions.map((_, g) => {
+    const position = rotatePoint(def, g, def.pieces[representative].anchor);
+    return pieces.findIndex((i) => near(position, def.pieces[i].anchor));
+  });
+  const homes = pieces.map((_, slot) => slots.indexOf(slot));
   const generators = def.primitiveMoves.flatMap((m) => [m, m + "'", m + '2']);
   const transitions = generators.map((token) => {
     const move = moveSpec(def, token);
@@ -58,22 +47,23 @@ function edgeTable(def: Definition): EdgeTable {
         : r;
     }, g),
   );
-  const queue: Macro[] = [{ permutation, word }],
-    seen = new Set([permutation.join(',')]);
+  const queue: Macro[] = [{ permutation, word }];
+  const seen = new Set([String.fromCharCode(...permutation)]);
+  const next = Array.from(permutation);
+  const undo = generators.map((token) => inverseMove(def, token));
   for (let head = 0; head < queue.length; head++)
     for (let g = 0; g < generators.length; g++) {
       const source = queue[head],
-        transform = transitions[g],
-        next = Array.from({ length: 24 }, () => 0);
+        transform = transitions[g];
       for (let h = 0; h < 24; h++)
         next[transform[h]] = transform[source.permutation[h]];
-      const key = next.join(',');
+      const key = String.fromCharCode(...next);
       if (seen.has(key)) continue;
       seen.add(key);
       queue.push({
-        permutation: next,
+        permutation: next.slice(),
         word: simplifyMoves(def, [
-          inverseMove(def, generators[g]),
+          undo[g],
           ...source.word,
           generators[g],
         ]),
@@ -156,6 +146,8 @@ export function solveFiveSkeleton(def: Definition, initial: PuzzleState) {
   const alignment = alignCenters(def, state);
   result.push(...alignment);
   state = apply(def, state, alignment);
+  if (def.pieces.every((piece, i) => piece.kind !== 'edge' || state.rotations[i] === 0))
+    return result;
   const table = edgeTable(def);
   let current = table.pieces.map(
     (piece, i) => def.group.multiply[state.rotations[piece]][table.homes[i]],
@@ -169,9 +161,9 @@ export function solveFiveSkeleton(def: Definition, initial: PuzzleState) {
     let best: Macro | undefined,
       score = 0;
     for (const macro of table.macros) {
-      const gain =
-        current.filter((g, i) => macro.permutation[g] === table.homes[i])
-          .length - fixed;
+      let gain = -fixed;
+      for (let i = 0; i < current.length; i++)
+        gain += Number(macro.permutation[current[i]] === table.homes[i]);
       const value = gain / macro.word.length;
       if (value > score) {
         best = macro;
