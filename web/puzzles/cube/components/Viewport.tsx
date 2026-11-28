@@ -1,56 +1,33 @@
-import { resizeView } from '@/lib/rendering/camera';
 import StudioLoading from '@/components/workspace/StudioLoading';
 import { finishStudioStartup } from '@/lib/rendering/startup';
-import { heldAngle } from '@/puzzles/cube/interaction';
-import { stepMagnet } from '@/lib/rendering/magnet';
-import { fitDistance } from '@/lib/rendering/camera';
-import { FACE,moveSpec,type Vec } from '@/puzzles/cube/model';
-import {
-cameraActions,
-finishLayerTurn,
-getState,
-notify,
-patch,
-setAlignmentAnimator,
-setAnimator,
-setSettlingReader,
-setTransitionAnimator,
-subscribe,
-} from '@/puzzles/cube/store';
-import {
-createCubeInteraction,
-type Drag,
-type LayerAnimation,
-} from '@/puzzles/cube/viewport-interaction';
-import { basisQuaternion,createCubeLayout } from '@/puzzles/cube/viewport-layout';
+import { getState, patch, subscribe } from '@/puzzles/cube/store';
+import { createCubeCamera } from '@/puzzles/cube/viewport-camera';
+import { createCubeInteraction } from '@/puzzles/cube/viewport-interaction';
+import { createCubeLayout } from '@/puzzles/cube/viewport-layout';
 import { createCubeModel } from '@/puzzles/cube/viewport-model';
+import { createCubeMotion } from '@/puzzles/cube/viewport-motion';
 import { createCubeSurface } from '@/puzzles/cube/viewport-surface';
-import { i18n,tx,useLanguage } from '@/lib/i18n';
-import { PUZZLE_DEFAULTS,STUDIO_DEFAULTS } from '@/puzzles/config';
+import { i18n, tx, useLanguage } from '@/lib/i18n';
+import { STUDIO_DEFAULTS } from '@/puzzles/config';
 import {
-lightDirection,
-lightRotation,
-PRODUCT_DIRECTION,
-PRODUCT_OCCUPANCY,
-rotateView,
-transitionView,
-updateDepthRange,
+  lightDirection,
+  lightRotation,
+  updateDepthRange,
 } from '@/lib/rendering/camera';
 import { createFrameLoop } from '@/lib/rendering/frame-loop';
 import { MinimalRenderer } from '@/lib/rendering/minimal';
 import {
-attachOptimizer,
-createPuzzleOptimizer,
-createRenderer,
-createStudio,
-pixelRatio,
-renderOverlay,
-updateShadowQuality,
+  attachOptimizer,
+  createPuzzleOptimizer,
+  createRenderer,
+  createStudio,
+  pixelRatio,
+  renderOverlay,
+  updateShadowQuality,
 } from '@/lib/rendering/viewport';
 import { warmRenderer } from '@/lib/rendering/warmup';
-import { memo,useEffect,useRef,useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import * as T from 'three';
-const v3 = (v: Vec) => new T.Vector3(...v);
 export default memo(function Viewport() {
   useLanguage();
   const host = useRef<HTMLDivElement>(null),
@@ -70,7 +47,6 @@ export default memo(function Viewport() {
     }
     const loop = createFrameLoop(render),
       invalidate = loop.invalidate;
-    const defaults = PUZZLE_DEFAULTS.cube;
     const mobileViewport = matchMedia(
       `(max-width: ${STUDIO_DEFAULTS.mobileWidth}px)`,
     );
@@ -80,127 +56,16 @@ export default memo(function Viewport() {
     i18n.on('languageChanged', localizeCanvas);
     el.appendChild(renderer.domElement);
     const studio = createStudio(renderer, 'cube');
-    const {
-      scene,
-      camera,
-      key,
-      fill,
-      rim,
-    } = studio;
-    const controls = {
-      target: studio.target,
-      update: () => {
-        camera.lookAt(controls.target);
-        camera.updateMatrixWorld(true);
-      },
-    };
+    const { scene, camera, key, fill, rim } = studio;
     const model = createCubeModel(
       getState().cube,
       renderer.capabilities.getMaxAnisotropy(),
     );
     scene.add(model.root);
     const { models, stickers, hitMeshes, core } = model;
-    const targetOrientation = new T.Quaternion();
-    const identityRotation = new T.Quaternion();
-    let alignment: {
-      rotations: Map<string, T.Quaternion>;
-      progress: number;
-      start: number;
-      duration: number;
-      resolve: () => void;
-    } | null = null;
-    setAlignmentAnimator(
-      (partial) =>
-        new Promise<void>((resolve) => {
-          const rotations = new Map<string, T.Quaternion>();
-          const axis = new T.Vector3().setComponent(partial.axis, 1);
-          for (const piece of getState().cube) {
-            const basis = basisQuaternion(piece);
-            const rotation = basis
-              .clone()
-              .invert()
-              .multiply(
-                new T.Quaternion().setFromAxisAngle(
-                  axis,
-                  heldAngle(partial, partial.axis, piece.pos[partial.axis]),
-                ),
-              )
-              .multiply(basis);
-            const previous = alignment?.rotations.get(piece.id);
-            if (previous)
-              rotation.multiply(
-                previous.clone().slerp(identityRotation, alignment!.progress),
-              );
-            rotations.set(piece.id, rotation);
-          }
-          alignment?.resolve();
-          alignment = {
-            rotations,
-            progress: 0,
-            start: performance.now(),
-            duration:
-              (160 + Math.max(...partial.angles.map(Math.abs)) * 90) /
-              getState().settings.speed,
-            resolve,
-          };
-          invalidate();
-        }),
-    );
-    let currentExplode = getState().settings.explode,
-      targetCamera: T.Vector3 | null = null,
-      targetLookAt: T.Vector3 | null = null,
-      animation: LayerAnimation | null = null;
-    setTransitionAnimator((change) => new Promise<void>((resolve) => {
-      const poses = new Map(getState().cube.map((piece) => {
-        const pose = basisQuaternion(piece);
-        const partial = getState().partialTurns;
-        if (partial)
-          pose.premultiply(new T.Quaternion().setFromAxisAngle(
-            new T.Vector3().setComponent(partial.axis, 1),
-            heldAngle(partial, partial.axis, piece.pos[partial.axis]),
-          ));
-        const offset = alignment?.rotations.get(piece.id);
-        if (offset) pose.multiply(offset.clone().slerp(identityRotation, alignment!.progress));
-        return [piece.id, pose];
-      }));
-      change();
-      const rotations = new Map(getState().cube.map((piece) => [
-        piece.id,
-        basisQuaternion(piece).invert().multiply(poses.get(piece.id)!),
-      ]));
-      alignment?.resolve();
-      alignment = {
-        rotations, progress: 0, start: performance.now(),
-        duration: 320 / getState().settings.speed, resolve,
-      };
-      invalidate();
-    }));
-    const settlements: LayerAnimation[] = [];
-    setSettlingReader(() =>
-      settlements.map((a) => ({
-        axis: a.axis,
-        layer: a.layers[0],
-        angle: a.angle!,
-        velocity: a.velocity!,
-        target: a.to,
-      })),
-    );
-    function prepareTurn(token?: string) {
-      const spec = token ? moveSpec(token) : null;
-      // Iterate a snapshot because settling can remove items from the collection.
-      // oxlint-disable-next-line unicorn/no-useless-spread
-      for (const a of [...settlements]) {
-        if (
-          spec &&
-          (spec.layers.length === 3 ||
-            (spec.axis === a.axis && !spec.layers.includes(a.layers[0])))
-        )
-          continue;
-        settlements.splice(settlements.indexOf(a), 1);
-        finishLayerTurn(a.axis, a.layers[0], a.angle!, true);
-      }
-    }
-    let drag: Drag | null = null;
+    const layout = createCubeLayout(model);
+    const motion = createCubeMotion(layout, invalidate);
+    let currentExplode = getState().settings.explode;
     const surface = createCubeSurface(
       model,
       renderer,
@@ -222,7 +87,9 @@ export default memo(function Viewport() {
     });
     const optimizer = optimizationOff
       ? null
-      : createPuzzleOptimizer(renderer, 'cube', mechanicalMeshes, [...stickers.values()]);
+      : createPuzzleOptimizer(renderer, 'cube', mechanicalMeshes, [
+          ...stickers.values(),
+        ]);
     attachOptimizer(renderer, scene, key, optimizer);
     // Fixed mechanical details keep their local matrices until layout changes.
     scene.traverse((object) => {
@@ -233,29 +100,8 @@ export default memo(function Viewport() {
     let previousState = getState();
     const unsub = subscribe(() => {
       const s = getState();
-      if (s.cube !== previousState.cube && settlements.length) {
-        for (const a of settlements) {
-          const before = previousState.cube.find(
-            (p) => p.pos[a.axis] === a.layers[0],
-          )!;
-          const after = s.cube.find((p) => p.id === before.id)!;
-          const delta = basisQuaternion(after).multiply(
-            basisQuaternion(before).invert(),
-          );
-          const v = new T.Vector3()
-            .setComponent(a.axis, 1)
-            .applyQuaternion(delta);
-          const axis = v.toArray().findIndex((x) => Math.abs(x) > 0.99);
-          if (axis >= 0) {
-            const sign = Math.sign(v.getComponent(axis));
-            a.axis = axis;
-            a.layers = [a.layers[0] * sign];
-            a.angle! *= sign;
-            a.to *= sign;
-            a.velocity! *= sign;
-          }
-        }
-      }
+      if (s.cube !== previousState.cube)
+        motion.carrySettlements(previousState.cube, s.cube);
       if (s.artVersion !== surface.artVersion) void updateArt();
       if (s.settings.quality !== previousState.settings.quality) applyQuality();
       if (s.selected !== previousState.selected) {
@@ -275,33 +121,11 @@ export default memo(function Viewport() {
         invalidate();
       previousState = s;
     });
-    setAnimator(
-      (token, duration) =>
-        new Promise((resolve) => {
-          const spec = moveSpec(token);
-          animation = {
-            token,
-            axis: spec.axis,
-            layers: spec.layers,
-            from: 0,
-            to: (spec.turns * Math.PI) / 2,
-            start: performance.now(),
-            duration,
-            resolve,
-          };
-          invalidate();
-        }),
-      prepareTurn,
-    );
     let boundsDirty = true,
       optimizerBoundsDirty = true,
       poseVersion = 0;
-    const layout = createCubeLayout(model);
     function layoutPieces(explode: number) {
-      const changed = layout.update(
-        explode,
-        Boolean(animation || settlements.length || drag || alignment),
-      );
+      const changed = layout.update(explode, motion.active);
       if (changed) {
         poseVersion++;
         boundsDirty = optimizerBoundsDirty = true;
@@ -309,131 +133,32 @@ export default memo(function Viewport() {
       }
       return changed;
     }
-    function boundsOf(objects: T.Object3D[]) {
-      const box = new T.Box3();
-      for (const object of objects) {
-        object.updateWorldMatrix(true, true);
-        object.traverse((child) => {
-          if (child instanceof T.Mesh && !child.userData.ignoreBounds) {
-            if (!child.geometry.boundingBox)
-              child.geometry.computeBoundingBox();
-            box.union(
-              child.geometry
-                .boundingBox!.clone()
-                .applyMatrix4(child.matrixWorld),
-            );
-          }
-        });
-      }
-      return box;
-    }
-    function moveCameraToFit(
-      direction: T.Vector3,
-      objects?: T.Object3D[],
-      occupancy = defaults.camera.fitOccupancy,
-      up = camera.up,
-    ) {
-      if (getState().solving) return;
-      layoutPieces(getState().settings.explode);
-      const box = boundsOf(objects || [...models.values()].map((m) => m.root)),
-        target = box.getCenter(new T.Vector3()),
-        distance = fitDistance(
-          camera,
-          box,
-          direction,
-          target,
-          objects?.length === 1 ? 0.9 : occupancy,
-          up,
-        );
-      targetLookAt = target;
-      targetCamera = target
-        .clone()
-        .addScaledVector(direction.clone().normalize(), distance);
-      const destination = camera.clone();
-      destination.position.copy(targetCamera);
-      destination.up.copy(up);
-      destination.lookAt(target);
-      targetOrientation.copy(destination.quaternion);
-      invalidate();
-    }
-    const previousCameraActions = { ...cameraActions };
-    cameraActions.fit = () => {
-      moveCameraToFit(
-        camera.position.clone().sub(controls.target),
-        undefined,
-        PRODUCT_OCCUPANCY,
-      );
-    };
-    cameraActions.reset = () => {
-      if (getState().solving) return;
-      moveCameraToFit(
-        PRODUCT_DIRECTION,
-        undefined,
-        PRODUCT_OCCUPANCY,
-        studio.initial.up,
-      );
-    };
-    cameraActions.face = (face) => {
-      if (getState().solving) return;
-      moveCameraToFit(
-        v3(FACE[face].n),
-        undefined,
-        defaults.camera.fitOccupancy,
-        v3(FACE[face].u),
-      );
-    };
-    cameraActions.focus = () => {
-      const id = getState().selected[0],
-        mesh = id ? stickers.get(id) : undefined;
-      if (!mesh) {
-        notify(tx('legacy.m291'));
-        return;
-      }
-      moveCameraToFit(camera.position.clone().sub(controls.target), [mesh]);
-    };
+    const view = createCubeCamera(studio, model, layoutPieces, invalidate);
+    const { controls } = view;
     function applyQuality() {
       const { quality } = getState().settings;
       const mobile = mobileViewport.matches;
       updateShadowQuality(renderer, key, 'cube', quality, mobile);
-      key.shadow.radius = quality === 'low'
-        ? STUDIO_DEFAULTS.shadow.lowRadius
-        : STUDIO_DEFAULTS.shadow.radius;
+      key.shadow.radius =
+        quality === 'low'
+          ? STUDIO_DEFAULTS.shadow.lowRadius
+          : STUDIO_DEFAULTS.shadow.radius;
       const ratio = pixelRatio(quality, mobile);
       if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
     }
-    let sized = false;
     const resize = () => {
       const w = el.clientWidth,
         h = el.clientHeight;
       if (!w || !h) return;
       applyQuality();
       renderer.setSize(w, h);
-      if (sized) {
-        const box = boundsOf([...models.values()].map((m) => m.root));
-        const target = targetLookAt ?? controls.target;
-        if (targetCamera) camera.position.copy(targetCamera);
-        resizeView(camera, target, w / h, () => fitDistance(camera, box, camera.position.clone().sub(target), target, PRODUCT_OCCUPANCY));
-        controls.target.copy(target);
-        targetCamera = targetLookAt = null;
-      } else {
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-      }
-      sized = true;
+      view.resize(w / h);
       invalidate();
     };
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     resize();
-    cameraActions.reset();
-    if (targetCamera) {
-      camera.position.copy(targetCamera);
-      camera.up.set(0, 1, 0).applyQuaternion(targetOrientation);
-      controls.target.copy(targetLookAt!);
-      targetCamera = null;
-      targetLookAt = null;
-      controls.update();
-    }
+    view.initialize();
     const interactions = createCubeInteraction({
       el,
       renderer,
@@ -442,25 +167,23 @@ export default memo(function Viewport() {
       hitMeshes,
       projectionHits: surface.projectionHits,
       optimizer,
-      settlements,
+      settlements: motion.settlements,
       invalidate,
-      prepareTurn,
-      moveCameraToFit,
-      cancelCamera: () => {
-        targetCamera = targetLookAt = null;
-      },
+      prepareTurn: motion.prepareTurn,
+      moveCameraToFit: view.moveCameraToFit,
+      cancelCamera: view.cancel,
       state: {
         get drag() {
-          return drag;
+          return motion.drag;
         },
         set drag(value) {
-          drag = value;
+          motion.drag = value;
         },
         get warming() {
           return warming;
         },
         get animation() {
-          return animation;
+          return motion.animation;
         },
       },
     });
@@ -475,51 +198,15 @@ export default memo(function Viewport() {
     const studioRotation = new T.Quaternion();
     const previousStudioRotation = new T.Quaternion(0, 0, 0, 0);
     const lampDistance = STUDIO_DEFAULTS.key.distance;
-    const turnAxis = new T.Vector3(),
-      turnRotation = new T.Quaternion(),
-      localAlignment = new T.Quaternion(),
-      inverseOrientation = new T.Quaternion();
     let coreInner = NaN,
       coreMagnets: boolean | undefined;
     const minimal = new MinimalRenderer([scene], stickers.values());
     function render(now: number, dt: number) {
       if (disposed || warming) return false;
-      // Iterate a snapshot because settling can remove items from the collection.
-      // oxlint-disable-next-line unicorn/no-useless-spread
-      for (const a of [...settlements]) {
-        const settings = getState().settings;
-        const t = T.MathUtils.smoothstep(now, a.start, a.start + a.duration);
-        const next = a.magnetic
-          ? stepMagnet(
-              a.angle!,
-              a.velocity!,
-              a.to,
-              dt,
-              settings.magnetStrength,
-              settings.magnetDamping,
-            )
-          : { angle: T.MathUtils.lerp(a.from, a.to, t), velocity: 0 };
-        a.angle = next.angle;
-        a.velocity = next.velocity;
-        if (
-          (a.magnetic && settings.magnetStrength === 0) ||
-          (Math.abs(a.angle - a.to) < 0.0001 && Math.abs(a.velocity) < 0.003)
-        ) {
-          settlements.splice(settlements.indexOf(a), 1);
-          finishLayerTurn(
-            a.axis,
-            a.layers[0],
-            settings.magnetStrength === 0 ? a.angle : a.to,
-            true,
-          );
-        }
-      }
+      motion.advanceSettlements(now, dt);
       const s = getState();
       if (
-        !animation &&
-        !settlements.length &&
-        !alignment &&
-        !drag &&
+        !motion.active &&
         !interactions.active &&
         !s.busy &&
         !s.solving &&
@@ -554,151 +241,15 @@ export default memo(function Viewport() {
         });
       coreInner = inner;
       coreMagnets = s.settings.showMagnets;
-      for (const a of settlements) {
-        const angle = a.angle! - heldAngle(s.partialTurns, a.axis, a.layers[0]);
-        turnRotation.setFromAxisAngle(
-          turnAxis.set(0, 0, 0).setComponent(a.axis, 1),
-          angle,
-        );
-        for (const p of s.cube)
-          if (a.layers.includes(p.pos[a.axis])) {
-            const root = layout.animatedRoot(p.id);
-            root.position.applyQuaternion(turnRotation);
-            root.quaternion.premultiply(turnRotation);
-            root.updateMatrix();
-          }
-      }
-      if (alignment) {
-        const a = alignment;
-        const t = Math.min(1, (now - a.start) / a.duration);
-        a.progress = t * t * (3 - 2 * t);
-        for (const piece of s.cube) {
-          const rotation = a.rotations.get(piece.id);
-          if (!rotation) continue;
-          const root = layout.animatedRoot(piece.id);
-          // Local offsets follow a piece even when another layer commits mid-snap.
-          localAlignment.copy(rotation).slerp(identityRotation, a.progress);
-          inverseOrientation.copy(root.quaternion).invert();
-          turnRotation
-            .copy(root.quaternion)
-            .multiply(localAlignment)
-            .multiply(inverseOrientation);
-          root.position.applyQuaternion(turnRotation);
-          root.quaternion.multiply(localAlignment);
-          root.updateMatrix();
-        }
-        if (t === 1) {
-          alignment = null;
-          a.resolve();
-        }
-      }
-      if (drag?.transition) {
-        const { start, duration } = drag.transition;
-        const t = T.MathUtils.smoothstep(now, start, start + duration);
-        drag.angle = T.MathUtils.lerp(drag.initialAngle, drag.targetAngle, t);
-        if (t === 1) drag.transition = undefined;
-      }
-      if (animation || drag) {
-        const a = animation;
-        let angle = drag?.angle || 0,
-          axis = drag?.axis || 0,
-          layers = drag?.layers || [];
-        if (a) {
-          axis = a.axis;
-          layers = a.layers;
-          if (a.magnetic) {
-            const next = stepMagnet(
-              a.angle!,
-              a.velocity!,
-              a.to,
-              dt,
-              s.settings.magnetStrength,
-              s.settings.magnetDamping,
-            );
-            a.angle = angle = next.angle;
-            a.velocity = next.velocity;
-            if (s.settings.magnetStrength === 0) {
-              animation = null;
-              finishLayerTurn(axis, layers[0], angle);
-            } else if (
-              Math.abs(angle - a.to) < 0.0001 &&
-              Math.abs(a.velocity) < 0.003
-            ) {
-              angle = a.to;
-              animation = null;
-              a.resolve();
-            }
-          } else {
-            const raw = Math.min(1, (now - a.start) / a.duration);
-            let t = raw;
-            if (s.settings.easing === 'smooth') t = raw * raw * (3 - 2 * raw);
-            else if (s.settings.easing === 'magnetic')
-              t = 1 - Math.pow(1 - raw, 3);
-            a.angle = angle = a.from + (a.to - a.from) * t;
-            if (raw === 1) {
-              animation = null;
-              a.resolve();
-            }
-          }
-        }
-        if (drag || a?.layerTurn)
-          angle -= heldAngle(s.partialTurns, axis, layers[0]);
-        const q = turnRotation.setFromAxisAngle(
-          turnAxis.set(0, 0, 0).setComponent(axis, 1),
-          angle,
-        );
-        for (const p of s.cube)
-          if (layers.includes(p.pos[axis])) {
-            const root = layout.animatedRoot(p.id);
-            root.position.applyQuaternion(q);
-            root.quaternion.premultiply(q);
-            root.updateMatrix();
-          }
-      }
-      if (s.solving) {
-        targetCamera = null;
-        targetLookAt = null;
-      }
-      if (targetCamera && targetLookAt) {
-        transitionView(
-          camera,
-          controls.target,
-          targetCamera,
-          targetLookAt,
-          targetOrientation,
-          1 - Math.exp(-dt * 7),
-        );
-        if (
-          camera.position.distanceTo(targetCamera) < 0.002 &&
-          camera.quaternion.angleTo(targetOrientation) < 0.001
-        ) {
-          transitionView(
-            camera,
-            controls.target,
-            targetCamera,
-            targetLookAt,
-            targetOrientation,
-            1,
-          );
-          targetCamera = targetLookAt = null;
-        }
-      }
-      if (
+      motion.applyPoses(now, dt, s);
+      view.update(
+        dt,
+        s.solving,
         s.settings.autoRotate &&
-        !animation &&
-        !settlements.length &&
-        !alignment &&
-        !drag &&
-        !interactions.active &&
-        !s.solving
-      )
-        rotateView(
-          camera,
-          controls.target,
-          dt * defaults.camera.autoRotateSpeed,
-          0,
-        );
-      controls.update();
+          !motion.active &&
+          !interactions.active &&
+          !s.solving,
+      );
       if (boundsDirty) {
         model.root.updateMatrixWorld();
         surfaceBounds.makeEmpty();
@@ -759,7 +310,13 @@ export default memo(function Viewport() {
       if (shapeChanged || !studioRotation.equals(previousStudioRotation))
         renderer.shadowMap.needsUpdate = true;
       previousStudioRotation.copy(studioRotation);
-      surface.updateProjections(s, camera, controls.target, currentExplode, poseVersion);
+      surface.updateProjections(
+        s,
+        camera,
+        controls.target,
+        currentExplode,
+        poseVersion,
+      );
       if (optimizer && optimizerBoundsDirty) {
         optimizer.updateBounds();
         optimizerBoundsDirty = false;
@@ -777,14 +334,14 @@ export default memo(function Viewport() {
         renderOverlay(renderer, mappingScene, camera);
       }
       if (
-        animation ||
-        settlements.length ||
-        alignment ||
-        drag?.transition ||
-        targetCamera ||
+        motion.animating ||
+        view.moving ||
         minimalMoving ||
         currentExplode !== s.settings.explode ||
-        (s.settings.autoRotate && !drag && !interactions.active && !s.solving)
+        (s.settings.autoRotate &&
+          !motion.drag &&
+          !interactions.active &&
+          !s.solving)
       )
         invalidate();
     }
@@ -812,23 +369,15 @@ export default memo(function Viewport() {
     renderer.domElement.addEventListener('webglcontextlost', loss);
     return () => {
       i18n.off('languageChanged', localizeCanvas);
-      Object.assign(cameraActions, previousCameraActions);
-      prepareTurn();
+      view.dispose();
       disposed = true;
-      alignment?.resolve();
-      setAlignmentAnimator(async () => {});
-      setTransitionAnimator(async (change) => change());
+      motion.dispose();
       loop.dispose();
-      if (animation?.layerTurn)
-        finishLayerTurn(animation.axis, animation.layers[0], animation.angle!);
-      else animation?.resolve();
-      setAnimator(async () => {});
-      setSettlingReader(() => []);
       unsub();
       patch({ ready: false });
       observer.disconnect();
       interactions.dispose();
-      if (drag) patch({ busy: false, dragging: false, currentMove: '' });
+      if (motion.drag) patch({ busy: false, dragging: false, currentMove: '' });
       renderer.domElement.removeEventListener('webglcontextlost', loss);
       const disposeResources = () => {
         surface.dispose();
@@ -840,7 +389,7 @@ export default memo(function Viewport() {
       };
       if (warming) void warmup.then(disposeResources);
       else disposeResources();
-      el.replaceChildren();
+      renderer.domElement.remove();
     };
   }, []);
   return (

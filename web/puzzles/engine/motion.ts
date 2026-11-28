@@ -1,6 +1,7 @@
 import { Quaternion,Vector3 } from 'three';
 import { stepMagnet } from '@/lib/rendering/magnet';
-import { moveSpec } from './model';
+import { createMotionDriver, type MotionDriver, type Track } from './motion-driver';
+export type { MotionDriver, Track } from './motion-driver';
 import type {
 Definition,
 MotionSettings,
@@ -9,44 +10,19 @@ PuzzleState,
 V3,
 } from './types';
 
-export interface Track {
-  id: number;
-  key: string;
-  axis: V3;
-  pieces: number[];
-  angle: number;
-  from: number;
-  target: number;
-  velocity: number;
-  started: number;
-  duration: number;
-  mode: 'held' | 'drag' | 'spring' | 'command' | 'glide';
-  resolve?: () => void;
-  dragTransition?: { started: number; duration: number };
-}
 type Residual = Pick<Track, 'key' | 'axis' | 'pieces' | 'angle'> & { target?: number };
 interface Alignment {
   offsets: Map<number, Quaternion>;
   started: number;
   duration: number;
 }
-export interface MotionDriver {
-  step: number;
-  count: number;
-  pose: (piece: number, target?: Quaternion) => Quaternion;
-  move: (token: string) => Move;
-  ids: (move: Move) => number[];
-  conflicts?: (track: Track, move: Move, ids: number[]) => boolean;
-  carry?: (
-    track: Track,
-    move: Move,
-    ids: number[],
-  ) => { axis: V3; key: string } | null;
-}
 const identity = new Quaternion();
 export const parallel = (a: V3, b: V3) =>
   Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) > 0.99999;
 const overlap = (a: number[], b: number[]) => a.some((p) => b.includes(p));
+// Independent bearings rotate before the larger layer that carries them.
+const orderedTracks = (tracks: Track[]) =>
+  tracks.length < 2 ? tracks : tracks.slice().sort((a, b) => a.pieces.length - b.pieces.length);
 export const residual = (angle: number, step: number) =>
   ((((angle + step / 2) % step) + step) % step) - step / 2;
 
@@ -63,55 +39,7 @@ export class TurnCoordinator {
     private commit: (token: string) => void,
     private changed: () => void,
   ) {
-    this.driver =
-      'move' in def
-        ? def
-        : {
-            step: def.step,
-            count: def.pieces.length,
-            pose: (i, target = new Quaternion()) =>
-              target.copy(def.group.quaternions[state().rotations[i]]),
-            move: (token) => moveSpec(def, token),
-            ids: (move) =>
-              state().rotations.flatMap((r, i) =>
-                move.affects(i, r) ? [i] : [],
-              ),
-            carry: (track, move) => {
-              if (!move.whole) return null;
-              const axis = new Vector3(...track.axis).applyQuaternion(
-                def.group.quaternions[move.rotation],
-              );
-              const face = def.faces.find(
-                (f) => axis.dot(new Vector3(...f.normal)) > 0.99999,
-              );
-              if (def.id !== 'megaminx' && /^[xyz]$/.test(track.key)) {
-                const component = axis
-                    .toArray()
-                    .findIndex((n) => Math.abs(n) > 0.9),
-                  sign = Math.sign(axis.getComponent(component));
-                track.angle *= sign;
-                track.from *= sign;
-                track.target *= sign;
-                track.velocity *= sign;
-                return {
-                  axis: new Vector3()
-                    .setComponent(component, 1)
-                    .toArray() as V3,
-                  key: ['x', 'y', 'z'][component],
-                };
-              }
-              const key =
-                /^[MES]$/.test(track.key) && face
-                  ? `${(def.order + 1) / 2}${face.id}`
-                  : face
-                    ? track.key.replace(
-                        /(?:BR|BL|FR|FL|DR|DL|[URFDLB])/,
-                        face.id,
-                      )
-                    : track.key;
-              return { axis: axis.toArray() as V3, key };
-            },
-          };
+    this.driver = 'move' in def ? def : createMotionDriver(def, state);
   }
   get moving() {
     return (
@@ -161,12 +89,7 @@ export class TurnCoordinator {
       const q = a.offsets.get(piece);
       if (q) pose.multiply(q.clone().slerp(identity, this.progress(a, now)));
     }
-    // Independent bearings rotate before the larger layer which carries them.
-    // Iterate a snapshot because settling can remove items from the collection.
-    // oxlint-disable-next-line unicorn/no-useless-spread
-    for (const track of [...tracks].sort(
-      (a, b) => a.pieces.length - b.pieces.length,
-    ))
+    for (const track of tracks)
       if (track.pieces.includes(piece))
         pose.premultiply(
           new Quaternion().setFromAxisAngle(
@@ -183,8 +106,9 @@ export class TurnCoordinator {
         ...conflicts.flatMap((t) => t.pieces),
         ...this.alignments.flatMap((a) => [...a.offsets.keys()]),
       ]);
+    const ordered = orderedTracks(conflicts);
     const poses = new Map(
-      [...affected].map((p) => [p, this.localPose(p, conflicts, now)]),
+      [...affected].map((p) => [p, this.localPose(p, ordered, now)]),
     );
     for (const track of conflicts)
       if (track.mode !== 'command') this.normalize(track);
@@ -451,13 +375,14 @@ export class TurnCoordinator {
     this.resolveSettled();
   }
   pose(piece: number, now = performance.now()) {
-    return this.localPose(piece, this.tracks, now);
+    return this.localPose(piece, orderedTracks(this.tracks), now);
   }
   writePoses(poses: Quaternion[], now: number) {
     for (let i = 0; i < this.driver.count; i++) {
       const pose = this.driver.pose(i, poses[i]);
       if (pose !== poses[i]) poses[i].copy(pose);
     }
+    if (!this.alignments.length && !this.tracks.length) return;
     const rotation = new Quaternion(),
       axis = new Vector3();
     for (const alignment of this.alignments) {
@@ -465,32 +390,28 @@ export class TurnCoordinator {
       for (const [piece, offset] of alignment.offsets)
         poses[piece].multiply(rotation.copy(offset).slerp(identity, progress));
     }
-    // Iterate a snapshot because settling can remove items from the collection.
-    // oxlint-disable-next-line unicorn/no-useless-spread
-    for (const track of [...this.tracks].sort(
-      (a, b) => a.pieces.length - b.pieces.length,
-    )) {
+    for (const track of orderedTracks(this.tracks)) {
       rotation.setFromAxisAngle(axis.set(...track.axis), track.angle);
       for (const piece of track.pieces) poses[piece].premultiply(rotation);
     }
   }
+  private snapshotPoses(now: number) {
+    const poses = Array.from({ length: this.driver.count }, () => new Quaternion());
+    this.writePoses(poses, now);
+    return poses;
+  }
   transition(change: () => void, duration = 320) {
-    const poses = Array.from({ length: this.driver.count }, (_, i) =>
-      this.pose(i),
-    );
+    const poses = this.snapshotPoses(performance.now());
     this.clear();
     change();
+    const started = performance.now();
+    const target = this.snapshotPoses(started);
     this.alignments = [
       {
         offsets: new Map(
-          poses.map((pose, i) => [
-            i,
-            this.localPose(i, this.tracks, performance.now())
-              .invert()
-              .multiply(pose),
-          ]),
+          poses.map((pose, i) => [i, target[i].invert().multiply(pose)]),
         ),
-        started: performance.now(),
+        started,
         duration: duration / this.settings().speed,
       },
     ];
