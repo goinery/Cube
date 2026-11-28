@@ -2,6 +2,7 @@ import { validatePresets } from './presets';
 import { validateBindings } from '@/lib/workspace/keybindings';
 import { watchAutosave,sameFields } from '@/lib/workspace/autosave';
 import { createProjectStorage } from '@/lib/workspace/project-storage';
+import { validHistoryRange } from '@/lib/workspace/project-history';
 import { apply,moveSpec,solved } from './model';
 import { defaultAppearance, photoBounds, type Appearance } from './appearance';
 import {
@@ -49,7 +50,9 @@ export function capture(session: Session): Project {
   };
 }
 const storage = createProjectStorage<Project>('axis-puzzle-studio', 2);
+const saveRevisions = new WeakMap<Session, number>();
 export async function save(session: Session, auto = false) {
+  saveRevisions.set(session, (saveRevisions.get(session) ?? 0) + 1);
   await storage.write(`${session.def.id}:${auto ? 'auto' : 'saved'}`, capture(session));
   if (!auto) session.notify('project.saved');
 }
@@ -60,8 +63,13 @@ const finite = (x: unknown, min: number, max: number) =>
   typeof x === 'number' && Number.isFinite(x) && x >= min && x <= max;
 const image = (s: unknown) =>
   typeof s === 'string' &&
-  /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(s) &&
-  s.length < 12_000_000;
+  s.length < 12_000_000 &&
+  /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(s);
+function matchesState(expected: PuzzleState, stored: PuzzleState | undefined) {
+  return Array.isArray(stored?.rotations) &&
+    expected.rotations.length === stored.rotations.length &&
+    expected.rotations.every((r, i) => r === stored.rotations[i]);
+}
 export function validate(session: Session, value: unknown): Project {
   const fail = (): never => {
     throw new Error('project.invalid');
@@ -82,37 +90,29 @@ export function validate(session: Session, value: unknown): Project {
     p.schemaVersion !== 2 ||
     p.definitionVersion !== 1 ||
     p.puzzleId !== def.id ||
-    !Array.isArray(p.history) ||
-    p.history.length > 200000 ||
-    !Number.isInteger(p.cursor) ||
-    p.cursor < 0 ||
-    p.cursor > p.history.length ||
+    !validHistoryRange(p.history, p.cursor) ||
     (p.scramble !== undefined && typeof p.scramble !== 'string')
   )
     return fail();
-  if (!p.history.every(validMove)) return fail();
-  const expected = apply(def, solved(def), p.history.slice(0, p.cursor));
-  if (
-    !p.state ||
-    !Array.isArray(p.state.rotations) ||
-    JSON.stringify(expected.rotations) !== JSON.stringify(p.state.rotations)
-  )
-    return fail();
-  if (p.scrambleState) {
-    const snapshot = p.scrambleState;
-    if (
-      !Array.isArray(snapshot.history) ||
-      snapshot.history.length > 200000 ||
-      !Number.isInteger(snapshot.cursor) ||
-      snapshot.cursor < 0 ||
-      snapshot.cursor > snapshot.history.length ||
-      !snapshot.history.every(validMove) ||
-      JSON.stringify(
-        apply(def, solved(def), snapshot.history.slice(0, snapshot.cursor))
-          .rotations,
-      ) !== JSON.stringify(snapshot.puzzle?.rotations)
-    )
-      return fail();
+  // The scramble checkpoint usually shares its full history with the current position.
+  const snapshot = p.scrambleState;
+  if (snapshot != null && !validHistoryRange(snapshot.history, snapshot.cursor)) return fail();
+  const tokens = new Set(p.history);
+  for (const token of snapshot?.history ?? []) tokens.add(token);
+  for (const token of tokens) if (!validMove(token)) return fail();
+  let prefix = 0;
+  if (snapshot) {
+    const end = Math.min(snapshot.cursor, p.cursor);
+    while (prefix < end && p.history[prefix] === snapshot.history[prefix]) prefix++;
+  }
+  const shared = apply(def, solved(def), p.history, 0, prefix);
+  const expected = apply(def, shared, p.history, prefix, p.cursor);
+  if (!matchesState(expected, p.state)) return fail();
+  let scrambleState: Project['scrambleState'];
+  if (snapshot) {
+    const puzzle = apply(def, shared, snapshot.history, prefix, snapshot.cursor);
+    if (!matchesState(puzzle, snapshot.puzzle)) return fail();
+    scrambleState = { puzzle, history: snapshot.history, cursor: snapshot.cursor };
   }
   const appearance = defaultAppearance(def);
   if (
@@ -256,7 +256,7 @@ export function validate(session: Session, value: unknown): Project {
     )
       return fail();
   }
-  return { ...p, state: expected, appearance, settings, keys, presets };
+  return { ...p, state: expected, scrambleState, appearance, settings, keys, presets };
 }
 export function load(session: Session, project: unknown) {
   const p = validate(session, project);
@@ -282,21 +282,28 @@ export function load(session: Session, project: unknown) {
   });
 }
 export { download } from '@/lib/workspace/files';
-const restored = new Set<string>();
+const restored = new WeakSet<Session>();
 const projectFields = ['puzzle', 'history', 'cursor', 'appearance', 'settings', 'keys', 'presets', 'motionVersion', 'scramble', 'scrambleState'] as const;
 export async function restore(session: Session) {
-  if (restored.has(session.def.id)) return;
-  restored.add(session.def.id);
+  if (restored.has(session)) return;
+  restored.add(session);
+  let auto = false;
   try {
-    const auto = localStorage.getItem(`axis-${session.def.id}-auto`) === 'true';
-    session.patch({ autoSave: auto });
-    const initial = session.state;
+    auto = localStorage.getItem(`axis-${session.def.id}-auto`) === 'true';
+  } catch { /* Manually saved projects are still available through IndexedDB. */ }
+  session.patch({ autoSave: auto });
+  const initial = session.state;
+  const revision = saveRevisions.get(session);
+  try {
     const p = await read(session, auto);
     if (
       p &&
+      revision === saveRevisions.get(session) &&
       sameFields(initial, session.state, projectFields) &&
       initial.autoSave === session.state.autoSave &&
       initial.player === session.state.player &&
+      initial.selected === session.state.selected &&
+      !session.motion.dragging &&
       !session.state.solving
     )
       load(session, p);

@@ -4,6 +4,7 @@ import type { PuzzleSettings as Settings } from '@/puzzles/config';
 import { watchAutosave as watch,sameFields } from '@/lib/workspace/autosave';
 import { validateBindings } from '@/lib/workspace/keybindings';
 import { createProjectStorage } from '@/lib/workspace/project-storage';
+import { validHistoryRange } from '@/lib/workspace/project-history';
 import { getState,subscribe,patch,notify,pause,interruptSettling,defaultColors,defaultKeys,defaultPresets,defaultPyraminxSettings,type State,type Preset,type PartialTurn } from './store';
 import { apply,solved,parseAlgorithm,parseMove,TURN } from './model';
 import { sameLayer,turnsConflict } from './interaction';
@@ -52,18 +53,12 @@ export function validateProject(value: unknown): Project {
   const p = value as Project;
   if (!p || p.version !== 1 || p.puzzle !== 'pyraminx')
     throw new Error(tx('legacy.m517'));
-  if (
-    !Array.isArray(p.history) ||
-    p.history.length > 20000 ||
-    !Number.isInteger(p.cursor) ||
-    p.cursor < 0 ||
-    p.cursor > p.history.length
-  )
+  if (!validHistoryRange(p.history, p.cursor))
     throw new Error(tx('legacy.m518'));
-  p.history.forEach((m) => {
+  for (const m of new Set(p.history)) {
     if (typeof m !== 'string') throw new Error(tx('legacy.m519'));
     parseMove(m);
-  });
+  }
   // Read older saved projects that had room for only one unfinished layer.
   const legacy = (
     p as Project & {

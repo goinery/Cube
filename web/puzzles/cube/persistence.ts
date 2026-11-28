@@ -1,5 +1,6 @@
 import { watchAutosave as watch,sameFields } from '@/lib/workspace/autosave';
 import { createProjectStorage } from '@/lib/workspace/project-storage';
+import { validHistoryRange } from '@/lib/workspace/project-history';
 import { download } from '@/lib/workspace/files';
 import { tx } from '@/lib/i18n';
 import {
@@ -13,7 +14,7 @@ defaultSettings,
 type AppState,
 type Settings,
 } from './store';
-import { parseAlgorithm,apply,solved,toFaceletString } from './model';
+import { parseAlgorithm,apply,solved,toFaceletString,type CubeState } from './model';
 import { QUARTER, type PartialTurns } from './interaction';
 import { defaultAppearance,type Appearance } from './appearance';
 import { validateKeybindings } from './keybindings';
@@ -54,25 +55,19 @@ const raster = (v: unknown): v is string =>
 function finite(v: unknown, min: number, max: number) {
   return typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
 }
-export function validateProject(value: unknown): Project {
+export function validateProject(value: unknown): Project & { cube: CubeState } {
   if (!value || typeof value !== 'object') throw new Error(tx('legacy.m445'));
   const p = value as Project;
-  if (
-    p.version !== 1 ||
-    !Array.isArray(p.history) ||
-    p.history.length > 20000 ||
-    !Number.isInteger(p.cursor) ||
-    p.cursor < 0 ||
-    p.cursor > p.history.length
-  )
+  if (p.version !== 1 || !validHistoryRange(p.history, p.cursor))
     throw new Error(tx('legacy.m446'));
-  const history = p.history.map((entry) => {
-    if (typeof entry === 'string') {
-      const moves = parseAlgorithm(entry);
-      if (moves.length === 1) return moves[0];
-    }
-    throw new Error(tx('legacy.m446'));
-  });
+  const movesByEntry = new Map<string, string>();
+  for (const entry of new Set(p.history)) {
+    if (typeof entry !== 'string') throw new Error(tx('legacy.m446'));
+    const moves = parseAlgorithm(entry);
+    if (moves.length !== 1) throw new Error(tx('legacy.m446'));
+    movesByEntry.set(entry, moves[0]);
+  }
+  const history = p.history.map((entry) => movesByEntry.get(entry)!);
   const state = apply(solved(), history.slice(0, p.cursor));
   if (toFaceletString(state) !== p.facelets) throw new Error(tx('legacy.m447'));
   const a = defaultAppearance();
@@ -203,6 +198,7 @@ export function validateProject(value: unknown): Project {
     history,
     cursor: p.cursor,
     facelets: p.facelets,
+    cube: state,
     appearance: a,
     settings,
     partialTurns,
@@ -214,16 +210,18 @@ export function validateProject(value: unknown): Project {
   };
 }
 const projectStorage = createProjectStorage<Project>('axis-cube-studio', 1);
+let saveRevision = 0;
 export async function saveProject(key = 'saved') {
+  saveRevision++;
   await projectStorage.write(key, captureProject());
 }
-export async function readProject(key = 'saved'): Promise<Project | null> {
+export async function readProject(key = 'saved') {
   const value = await projectStorage.read(key);
   return value === undefined ? null : validateProject(value);
 }
-export function loadProject(p: Project) {
+export function loadProject(p: Project & { cube?: CubeState }) {
   if (getState().busy || getState().solving) throw new Error(tx('legacy.m456'));
-  restoreHistory(p.history, p.cursor);
+  restoreHistory(p.history, p.cursor, p.cube);
   setAppearance(p.appearance);
   patch({
     settings: p.settings,
@@ -270,12 +268,14 @@ const sameProject = (a: AppState, b: AppState) => sameFields(a, b, projectFields
 /** key 为 'autosave' 时取连续状态，'saved' 时取「保存」按钮留下的快照。 */
 export async function restoreProject(key: 'autosave' | 'saved') {
   const s = getState();
+  const revision = saveRevision;
   try {
     const p = await readProject(key);
     const current = getState();
     if (
-      p && sameProject(s, current) && s.autoSave === current.autoSave &&
-      !current.busy && !current.solving
+      p && revision === saveRevision && sameProject(s, current) &&
+      s.autoSave === current.autoSave && s.player === current.player &&
+      s.selected === current.selected && !current.dragging && !current.busy && !current.solving
     ) {
       loadProject(p);
       // 快照里没有转动时不提示，避免在复原态下报「已恢复」。
