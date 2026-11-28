@@ -27,6 +27,7 @@ PuzzleState,
 Stage,
 } from './types';
 
+type MoveSource = 'manual' | 'player' | 'undo' | 'redo';
 export type Settings = PuzzleSettings;
 export interface Preset {
   id: string;
@@ -97,7 +98,6 @@ export class Session {
   private worker: Worker | null = null;
   private solveGeneration = 0;
   private previousAutoRotate = false;
-  private actionSource: 'manual' | 'undo' | 'redo' = 'manual';
   state: SessionState;
   private faceAnchors: Record<string, FaceAnchor> = {};
   private readonly anchorListeners = new Set<() => void>();
@@ -185,14 +185,14 @@ export class Session {
         : 'common.error',
     );
   }
-  private commit(token: string) {
+  private commit(token: string, source: MoveSource = 'manual') {
     const puzzle = apply(this.def, this.state.puzzle, [token]);
-    if (this.actionSource === 'undo') {
-      this.patch({ puzzle, cursor: this.state.cursor - 1 });
+    if (source === 'undo') {
+      this.patch({ puzzle, cursor: this.state.cursor - 1, solveResult: null });
       return;
     }
-    if (this.actionSource === 'redo') {
-      this.patch({ puzzle, cursor: this.state.cursor + 1 });
+    if (source === 'redo' || (source === 'player' && this.state.player?.kind === 'history')) {
+      this.patch({ puzzle, cursor: this.state.cursor + 1, solveResult: null });
       return;
     }
     const history = [...this.state.history.slice(0, this.state.cursor), token];
@@ -206,7 +206,7 @@ export class Session {
   }
   async perform(
     token: string,
-    source: 'manual' | 'player' | 'undo' | 'redo' = 'manual',
+    source: MoveSource = 'manual',
   ) {
     if (this.state.solving) return false;
     if (source === 'manual') {
@@ -219,11 +219,7 @@ export class Session {
       });
       return false;
     }
-    this.actionSource =
-      source === 'undo' || source === 'redo' ? source : 'manual';
-    const result = this.motion.command(token);
-    this.actionSource = 'manual';
-    return result;
+    return this.motion.command(token, (move) => this.commit(move, source));
   }
   pause() {
     this.generation++;
@@ -234,7 +230,7 @@ export class Session {
     this.pause();
   }
   async undo() {
-    if (!this.state.cursor || this.state.solving || this.motion.moving) return;
+    if (!this.state.cursor || this.state.solving || this.motion.moving || this.motion.dragging) return;
     this.pause();
     this.patch({ player: null });
     await this.perform(
@@ -246,7 +242,7 @@ export class Session {
     if (
       this.state.cursor >= this.state.history.length ||
       this.state.solving ||
-      this.motion.moving
+      this.motion.moving || this.motion.dragging
     )
       return;
     this.pause();
@@ -298,7 +294,7 @@ export class Session {
         moves,
         index: 0,
         playing: false,
-        base: structuredClone(this.state.puzzle),
+        base: this.state.puzzle,
         historyBase: this.state.history.slice(0, this.state.cursor),
         stages,
       },
@@ -306,13 +302,12 @@ export class Session {
   }
   async play() {
     const p = this.state.player;
-    if (!p || p.playing || this.state.solving) return;
-    if (p.index >= p.moves.length) {
-      this.seek(0);
-      await this.motion.settled();
-    }
+    if (!p || !p.moves.length || p.playing || this.state.solving) return;
+    const rewind = p.index >= p.moves.length;
+    if (rewind) this.seek(0);
     const gen = ++this.generation;
     this.patch({ player: { ...this.state.player!, playing: true } });
+    if (rewind) await this.motion.settled();
     while (
       gen === this.generation &&
       this.state.player &&
@@ -335,7 +330,7 @@ export class Session {
 
   async next() {
     const p = this.state.player;
-    if (!p || p.index >= p.moves.length || this.motion.moving) return;
+    if (!p || this.state.solving || p.index >= p.moves.length || this.motion.moving) return;
     this.pause();
     if (!this.motion.canStart(p.moves[p.index])) return;
     const pending = this.perform(p.moves[p.index], 'player');
@@ -351,13 +346,12 @@ export class Session {
     if (!p || this.state.solving) return;
     this.pause();
     index = Math.min(p.moves.length, Math.max(0, Math.round(index)));
-    const moves = p.moves.slice(0, index),
-      history = [...p.historyBase, ...moves];
+    const history = p.kind === 'history' ? this.state.history : p.historyBase.concat(p.moves.slice(0, index));
     this.motion.transition(() =>
       this.patch({
-        puzzle: apply(this.def, p.base, moves),
+        puzzle: apply(this.def, p.base, p.moves.slice(0, index)),
         history,
-        cursor: history.length,
+        cursor: p.historyBase.length + index,
         player: { ...p, index, playing: false },
       }),
     );
@@ -366,13 +360,14 @@ export class Session {
     if (this.state.solving) return;
     const moves = this.state.history.slice(0, this.state.cursor);
     this.pause();
+    if (!moves.length) return;
+    this.motion.transition(() => {
+      this.patch({ puzzle: solved(this.def), cursor: 0, solveResult: null });
+      this.loadPlayer(moves, 'history');
+    });
     const generation = this.generation;
-    this.motion.transition(() =>
-      this.patch({ puzzle: solved(this.def), history: [], cursor: 0 }),
-    );
     await this.motion.settled();
     if (generation !== this.generation) return;
-    this.loadPlayer(moves, 'history');
     void this.play();
   }
   run(input: string) {
@@ -405,7 +400,7 @@ export class Session {
     const snapshot = this.state.scrambleState;
     if (!snapshot || this.state.solving) return;
     this.pause();
-    this.motion.transition(() => this.patch({ ...snapshot, player: null }));
+    this.motion.transition(() => this.patch({ ...snapshot, player: null, solveResult: null }));
   }
   instant(moves: string[], kind: Player['kind'] = 'scramble') {
     if (this.state.solving) return;
@@ -438,8 +433,7 @@ export class Session {
     await this.motion.settled();
     if (!this.state.solving || request !== this.solveGeneration) return;
     this.pause();
-    const initial = structuredClone(this.state.puzzle),
-      version = JSON.stringify(initial);
+    const initial = this.state.puzzle;
     this.patch({
       solving: true,
       solveStatus: { key: 'solver.initializing' },
@@ -470,7 +464,7 @@ export class Session {
         this.notify(data.key);
         return;
       }
-      if (JSON.stringify(this.state.puzzle) !== version) return;
+      if (this.state.puzzle !== initial) return;
       const result = data.result;
       this.patch({
         solveResult: { count: result.count, seconds: result.seconds },
@@ -499,9 +493,5 @@ export function getSession(id: PuzzleId) {
   return sessions.get(id)!;
 }
 export function useSession(session: Session) {
-  return useSyncExternalStore(
-    session.subscribe,
-    session.getSnapshot,
-    session.getSnapshot,
-  );
+  return useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 }

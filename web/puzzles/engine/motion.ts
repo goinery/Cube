@@ -45,7 +45,7 @@ export interface MotionDriver {
 }
 const identity = new Quaternion();
 export const parallel = (a: V3, b: V3) =>
-  Math.abs(new Vector3(...a).dot(new Vector3(...b))) > 0.99999;
+  Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) > 0.99999;
 const overlap = (a: number[], b: number[]) => a.some((p) => b.includes(p));
 export const residual = (angle: number, step: number) =>
   ((((angle + step / 2) % step) + step) % step) - step / 2;
@@ -200,7 +200,7 @@ export class TurnCoordinator {
     this.tracks = this.tracks.filter((t) => !conflicts.includes(t));
     conflicts.forEach((t) => t.resolve?.());
   }
-  command(token: string): Promise<boolean> {
+  command(token: string, commit = this.commit): Promise<boolean> {
     if (!this.canStart(token)) return Promise.resolve(false);
     const move = this.driver.move(token);
     this.settleConflicts(this.conflicts(move, this.driver.ids(move)));
@@ -209,7 +209,7 @@ export class TurnCoordinator {
       const carried = this.driver.carry?.(track, move, ids);
       if (carried) Object.assign(track, carried);
     }
-    this.commit(token);
+    commit(token);
     return new Promise((resolve) => {
       this.tracks.push({
         id: ++this.sequence,
@@ -497,6 +497,7 @@ export class TurnCoordinator {
     this.changed();
   }
   freeze() {
+    if (this.tracks.every((track) => track.mode === 'held')) return;
     // Iterate a snapshot because settling can remove items from the collection.
     // oxlint-disable-next-line unicorn/no-useless-spread
     for (const t of [...this.tracks])
@@ -510,6 +511,7 @@ export class TurnCoordinator {
           t.started = NaN;
         } else {
           this.normalize(t);
+          delete t.dragTransition;
           t.mode = 'held';
         }
         t.velocity = 0;

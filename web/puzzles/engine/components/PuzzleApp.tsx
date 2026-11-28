@@ -198,7 +198,7 @@ export default function PuzzleApp({
               }}
               onReset={() => session.reset()}
             />
-            <HistoryActions cursor={s.cursor} length={s.history.length} disabled={s.solving || session.motion.moving} onUndo={() => { void session.undo(); }} onRedo={() => { void session.redo(); }} />
+            <HistoryActions cursor={s.cursor} length={s.history.length} disabled={s.solving || session.motion.moving || session.motion.dragging} onUndo={() => { void session.undo(); }} onRedo={() => { void session.redo(); }} />
             <Toggle
               label={t('motion.animateScramble')}
               value={animate}

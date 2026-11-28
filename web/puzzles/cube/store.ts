@@ -225,6 +225,7 @@ export async function alignCube() {
     await pending;
   } finally {
     patch({ busy: wasBusy });
+    if (!wasBusy) drainManualQueue();
   }
 }
 function alignmentFor(token: string) {
@@ -301,6 +302,10 @@ export function finishLayerTurn(
 }
 let playGeneration = 0;
 const manualQueue: string[] = [];
+function drainManualQueue() {
+  const next = manualQueue.shift();
+  if (next) queueMicrotask(() => void perform(next));
+}
 export function pause() {
   playGeneration++;
   if (state.player) patch({ player: { ...state.player, playing: false } });
@@ -330,7 +335,6 @@ export async function perform(
   source: 'manual' | 'player' | 'undo' | 'redo' = 'manual',
   instant = false,
 ) {
-  prepareTurn(token);
   if (state.solving || state.dragging) return false;
   if (state.busy) {
     if (source === 'manual' && manualQueue.length < 50) {
@@ -345,6 +349,7 @@ export async function perform(
     }
     return false;
   }
+  prepareTurn(token);
   if (!allowMoves([token])) return false;
   if (source === 'manual') {
     pause();
@@ -376,26 +381,28 @@ export async function perform(
     return true;
   } finally {
     patch({ busy: false, currentMove: '' });
-    const next = manualQueue.shift();
-    if (next) queueMicrotask(() => void perform(next));
+    drainManualQueue();
   }
 }
 export async function undo() {
-  if (state.busy || state.cursor === 0 || state.solving) return;
+  if (state.busy || state.solving) return;
+  prepareTurn();
+  if (state.cursor === 0) return;
   pause();
   patch({ player: null });
   await perform(inverseMove(state.history[state.cursor - 1]), 'undo');
 }
 export async function redo() {
-  if (state.busy || state.cursor === state.history.length || state.solving)
-    return;
+  if (state.busy || state.solving) return;
+  prepareTurn();
+  if (state.cursor === state.history.length) return;
   pause();
   patch({ player: null });
   await perform(state.history[state.cursor], 'redo');
 }
 export async function resetCube() {
-  prepareTurn();
   if (state.busy || state.solving) return;
+  prepareTurn();
   pause();
   manualQueue.length = 0;
   patch({ busy: true });
@@ -411,8 +418,7 @@ export async function resetCube() {
     }));
   } finally {
     patch({ busy: false });
-    const next = manualQueue.shift();
-    if (next) queueMicrotask(() => void perform(next));
+    drainManualQueue();
   }
   notify(tx('legacy.m489'));
 }
@@ -422,6 +428,7 @@ export function loadPlayer(
   stages: Stage[] = [],
 ) {
   if (state.solving || state.busy) return;
+  prepareTurn();
   if (!allowMoves(moves)) return;
   pause();
   patch({
@@ -439,7 +446,8 @@ export async function playerNext() {
   if (state.solving) return;
   const p = state.player;
   if (!p || state.busy || p.index >= p.moves.length) return;
-  const ok = await perform(p.moves[p.index], 'player');
+  const source = p.title === HISTORY_REPLAY_TITLE ? 'redo' : 'player';
+  const ok = await perform(p.moves[p.index], source);
   if (ok && state.player?.moves === p.moves)
     patch({ player: { ...state.player, index: p.index + 1 } });
   else if (!ok) pause();
@@ -449,8 +457,11 @@ export async function playerPrevious() {
   pause();
   const p = state.player;
   if (!p || state.busy || p.index === 0) return;
-  if (await perform(inverseMove(p.moves[p.index - 1]), 'undo'))
-    patch({ player: { ...p, index: p.index - 1, playing: false } });
+  if (
+    await perform(inverseMove(p.moves[p.index - 1]), 'undo') &&
+    state.player?.moves === p.moves
+  )
+    patch({ player: { ...state.player, index: p.index - 1, playing: false } });
 }
 export async function play() {
   if (!state.player || state.busy || state.solving) return;
@@ -468,12 +479,13 @@ export async function play() {
     patch({ player: { ...state.player, playing: false } });
 }
 export async function seek(index: number) {
-  prepareTurn();
   if (state.solving) return;
   pause();
   const p = state.player;
   if (!p || state.busy) return;
+  prepareTurn();
   const target = Math.max(0, Math.min(p.moves.length, index));
+  if (target === p.index) return;
   const moves =
     target < p.index
       ? p.moves.slice(target, p.index).reverse().map(inverseMove)
@@ -484,32 +496,18 @@ export async function seek(index: number) {
       partialAfterAllowedMove(partial, token, state.settings.turnTolerance),
     state.partialTurns,
   );
-  if (target < p.index) {
-    const count = p.index - target;
-    patch({
-      cube: apply(
-        state.cube,
-        p.moves.slice(target, p.index).reverse().map(inverseMove),
-      ),
-      cursor: state.cursor - count,
-      partialTurns,
-      player: { ...p, index: target, playing: false },
-    });
-  } else {
-    const more = p.moves.slice(p.index, target),
-      history = [...state.history.slice(0, state.cursor), ...more];
-    patch({
-      cube: apply(state.cube, more),
-      partialTurns,
-      history,
-      cursor: history.length,
-      player: { ...p, index: target, playing: false },
-    });
-  }
+  const append = target > p.index && p.title !== HISTORY_REPLAY_TITLE;
+  patch({
+    cube: apply(state.cube, moves),
+    partialTurns,
+    history: append ? [...state.history.slice(0, state.cursor), ...moves] : state.history,
+    cursor: state.cursor + target - p.index,
+    player: { ...p, index: target, playing: false },
+  });
 }
 export async function applyInstant(moves: string[], title?: string) {
-  prepareTurn();
   if (state.busy || state.solving) return;
+  prepareTurn();
   if (!allowMoves(moves)) return;
   pause();
   const base = state.cursor,
@@ -531,13 +529,12 @@ export async function applyInstant(moves: string[], title?: string) {
     }));
   } finally {
     patch({ busy: false });
-    const next = manualQueue.shift();
-    if (next) queueMicrotask(() => void perform(next));
+    drainManualQueue();
   }
 }
 export function restoreHistory(history: string[], cursor: number) {
-  prepareTurn();
   if (state.busy || state.solving) return;
+  prepareTurn();
   pause();
   patch({
     cube: apply(solved(), history.slice(0, cursor)),
@@ -550,11 +547,18 @@ export function restoreHistory(history: string[], cursor: number) {
 export const HISTORY_REPLAY_TITLE = 'History replay';
 export function replayHistory() {
   if (state.busy || state.solving) return;
+  prepareTurn();
   const moves = state.history.slice(0, state.cursor);
   if (!moves.length) return;
-  restoreHistory([], 0);
+  restoreHistory(state.history, 0);
   loadPlayer(moves, HISTORY_REPLAY_TITLE);
   void play();
+}
+export function hasScrambleCheckpoint(s: Pick<AppState, 'scramble' | 'scrambleCursor' | 'history' | 'cursor'>) {
+  if (!s.scramble || s.scrambleCursor <= 0 || s.cursor < s.scrambleCursor) return false;
+  const moves = s.scramble.split(' ');
+  const start = s.scrambleCursor - moves.length;
+  return start >= 0 && moves.every((move, index) => s.history[start + index] === move);
 }
 export function stopReplay() {
   if (!state.player) return;

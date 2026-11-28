@@ -104,7 +104,7 @@ export function createPyraminxInteraction(options: {
   function down(e: PointerEvent) {
     if (state.warming) return;
     if (getState().solving) return;
-    if (getState().busy && !state.drag && !getState().settling) return;
+    if (getState().busy && !state.drag) return;
     state.cameraDestination = null;
     canvas.setPointerCapture(e.pointerId);
     touches.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));

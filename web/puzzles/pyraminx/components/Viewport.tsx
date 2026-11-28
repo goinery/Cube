@@ -24,11 +24,13 @@ type AlignmentPose,
 import { FACE_BASES,createHiddenProjections } from '@/puzzles/pyraminx/projection';
 import {
 cameraActions,
+cancelSolve,
 finishDrag,
 getState,
 interruptSettling,
 notify,
 patch,
+pause,
 setAlignmentAnimator,
 setAnimator,
 setSettlingReader,
@@ -553,8 +555,10 @@ export default memo(function PyraminxViewport() {
             velocity: a.velocity ?? 0,
             resolve,
           };
-          if (a.layerTurn) settlements.push(pending);
-          else animation = pending;
+          if (a.layerTurn) {
+            settlements.push(pending);
+            patch({ settling: true });
+          } else animation = pending;
           invalidate();
         }),
       (move) => {
@@ -672,15 +676,35 @@ export default memo(function PyraminxViewport() {
         },
       },
     });
-    function contextLost(e: Event) {
-      e.preventDefault();
-      setError(tx('legacy.m407'));
-      if (animation) {
-        animation.resolve(animation.to);
-        animation = null;
-      }
+    function detachViewport() {
+      if (disposed) return;
+      disposed = true;
+      loop.dispose();
+      observer.disconnect();
+      disposeInteraction();
+      i18n.off('languageChanged', localizeCanvas);
+      pause();
+      cancelSolve();
+      interruptSettling();
+      if (drag?.move) finishDrag(drag.move, drag.angle);
+      unsubscribe();
+      drag = null;
+      animation?.resolve(animation.to);
+      animation = null;
       alignment?.resolve();
       alignment = null;
+      setAnimator();
+      setSettlingReader(() => []);
+      setAlignmentAnimator(async () => {});
+      setTransitionAnimator(async (change) => change());
+      patch({ ready: false, busy: false, dragging: false, settling: false, currentMove: '' });
+      cameraActions.fit = cameraActions.reset = cameraActions.focus = () => {};
+      cameraActions.face = () => {};
+    }
+    function contextLost(e: Event) {
+      e.preventDefault();
+      detachViewport();
+      setError(tx('legacy.m407'));
     }
     canvas.addEventListener('webglcontextlost', contextLost);
     camera.position
@@ -700,31 +724,13 @@ export default memo(function PyraminxViewport() {
       })
       .catch(() => {
         warming = false;
-        if (!disposed) setError(tx('legacy.m295'));
+        if (!disposed) {
+          detachViewport();
+          setError(tx('legacy.m295'));
+        }
       });
     return () => {
-      i18n.off('languageChanged', localizeCanvas);
-      interruptSettling();
-      disposed = true;
-      loop.dispose();
-      unsubscribe();
-      observer.disconnect();
-      disposeInteraction();
-      if (animation) animation.resolve(animation.to);
-      alignment?.resolve();
-      setAnimator(async (a) => a.to);
-      setSettlingReader(() => []);
-      setAlignmentAnimator(async () => {});
-      setTransitionAnimator(async (change) => change());
-      patch({
-        ready: false,
-        busy: false,
-        dragging: false,
-        settling: false,
-        currentMove: '',
-      });
-      cameraActions.fit = cameraActions.reset = cameraActions.focus = () => {};
-      cameraActions.face = () => {};
+      detachViewport();
       canvas.removeEventListener('webglcontextlost', contextLost);
       const disposeResources = () => {
         optimizer.dispose();
@@ -737,7 +743,9 @@ export default memo(function PyraminxViewport() {
       };
       if (warming) void warmup.then(disposeResources);
       else disposeResources();
-      el.replaceChildren();
+      canvas.remove();
+      maps.remove();
+      projections.labels.remove();
     };
   }, []);
   return (

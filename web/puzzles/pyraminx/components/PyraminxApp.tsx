@@ -45,6 +45,7 @@ applyInstant,
 cameraActions,
 cancelSolve,
 defaultKeys,getState,
+HISTORY_REPLAY,
 loadPlayer,
 notify,
 patch,
@@ -110,7 +111,7 @@ export default function PyraminxApp({
     const moves = scramble();
     patch({ scramble: moves.join(' ') });
     if (animated) {
-      loadPlayer(moves, tx('legacy.m084'));
+      loadPlayer(moves, 'legacy.m084');
       void play();
     } else await applyInstant(moves);
   }
@@ -135,7 +136,7 @@ export default function PyraminxApp({
         onAutoSave={setAutoSave}
         onSave={() => saveLocal()}
         onError={() => notify(tx('common.error'))}
-        locked={locked}
+        locked={locked || s.settling}
         solving={s.solving}
         presentation={s.presentation}
         onPresentation={setPresentation}
@@ -268,7 +269,7 @@ export default function PyraminxApp({
                 {AXES.map((axis, i) => (
                   <button
                     key={axis}
-                    disabled={s.solving || (s.busy && !s.settling)}
+                    disabled={locked}
                     onClick={() =>
                       void perform(moveToken(i, layer, reverse ? -1 : 1))
                     }
@@ -342,22 +343,22 @@ export default function PyraminxApp({
               className="wide-button"
               disabled={
                 s.solving ||
-                (!s.cursor && s.player?.title !== tx('legacy.m393'))
+                (!s.cursor && s.player?.titleKey !== HISTORY_REPLAY)
               }
               onClick={() => {
-                if (s.player?.title === tx('legacy.m393')) {
+                if (s.player?.titleKey === HISTORY_REPLAY) {
                   pause();
                   patch({ player: null });
                 } else void replayHistory();
               }}
             >
-              {s.player?.title === tx('legacy.m393')
+              {s.player?.titleKey === HISTORY_REPLAY
                 ? tx('legacy.m394', {
                     p0: s.player.index,
                     p1: s.player.moves.length,
                   })
                 : tx('legacy.m151')}
-              {s.player?.title === tx('legacy.m393') ? (
+              {s.player?.titleKey === HISTORY_REPLAY ? (
                 <CircleStop size={16} />
               ) : (
                 <Play size={16} />

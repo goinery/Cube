@@ -45,10 +45,11 @@ export interface Photo {
 export interface Player {
   moves: string[];
   index: number;
-  title: string;
+  titleKey: string;
   playing: boolean;
   bodyLength?: number;
 }
+export const HISTORY_REPLAY = 'legacy.m393';
 export interface Preset {
   name: string;
   algorithm: string;
@@ -171,7 +172,11 @@ export interface Animation {
   duration?: number;
   layerTurn?: boolean;
 }
-let animator: (a: Animation) => Promise<number> = async (a) => a.to;
+const finishWithoutAnimation = async (a: Animation) => {
+  if (a.layerTurn) finishDrag(a.move, a.to, true);
+  return a.to;
+};
+let animator: (a: Animation) => Promise<number> = finishWithoutAnimation;
 let animateTransition: (change: () => void) => Promise<void> = async (change) => change();
 export function setTransitionAnimator(fn: typeof animateTransition) {
   animateTransition = fn;
@@ -197,7 +202,7 @@ export function setSettlingReader(read: typeof readSettling) {
 }
 export const settlingTurns = () => readSettling();
 export function setAnimator(
-  fn: typeof animator,
+  fn: typeof animator = finishWithoutAnimation,
   interrupt: typeof interruptMagnet = () => {},
 ) {
   animator = fn;
@@ -280,11 +285,10 @@ export async function align(force = false) {
 export async function perform(
   token: string,
   source: 'manual' | 'player' | 'undo' | 'redo' = 'manual',
-  instant = false,
 ) {
-  interruptSettling(parseMove(token));
   if (state.busy || state.solving || state.dragging) return false;
   const move = parseMove(token);
+  interruptSettling(move);
   const conflicts = state.partials.filter((p) => turnsConflict(p, move));
   if (!canAlign(conflicts)) {
     notify(tx('legacy.m512'));
@@ -297,11 +301,8 @@ export async function perform(
   patch({ busy: true, currentMove: token });
   try {
     const alignment = startAlignment(conflicts);
-    if (instant) await alignment;
-    else {
-      const from = heldAngle(state.partials, move);
-      await animator({ move, from, to: from - TURN * move.direction });
-    }
+    const from = heldAngle(state.partials, move);
+    await animator({ move, from, to: from - TURN * move.direction });
     const puzzle = turn(state.puzzle, token);
     const partials = partialsAfterMove(state.partials, move);
     if (source === 'undo')
@@ -351,6 +352,7 @@ export function finishDrag(move: Move, angle: number, background = false) {
     : state.history;
   patch({
     puzzle: token ? turn(state.puzzle, token) : state.puzzle,
+    settling: readSettling().length > 0,
     history,
     cursor: token ? history.length : state.cursor,
     partials: [
@@ -366,7 +368,6 @@ export function finishDrag(move: Move, angle: number, background = false) {
       ? {
           busy: false,
           dragging: false,
-          settling: false,
           currentMove: '',
           player: null,
         }
@@ -382,7 +383,7 @@ export async function releaseDrag(
   const completion = dragCompletion;
   const magnetic = state.settings.magnetStrength > 0;
   const settling = magnetic || Math.abs(targetAngle - angle) > 1e-5;
-  patch({ dragging: false, busy: false, settling: false, currentMove: '' });
+  patch({ dragging: false, busy: false, currentMove: '' });
   if (settling) {
     const target = magnetic
       ? magneticTarget(targetAngle, velocity / 1000, TURN)
@@ -407,7 +408,11 @@ export function settings(update: Partial<Settings>) {
   const enable =
     state.settings.magnetStrength === 0 && (update.magnetStrength ?? 0) > 0;
   patch({ settings: { ...state.settings, ...update } });
-  if (enable && state.partials.length && !state.busy) void settlePartials();
+  if (enable && state.partials.length && !state.busy) {
+    pause();
+    interruptSettling();
+    void settlePartials();
+  }
 }
 async function settlePartials() {
   const token = generation;
@@ -417,58 +422,65 @@ async function settlePartials() {
     state.settings.magnetStrength > 0
   ) {
     const partial = state.partials[0];
-    patch({ busy: true });
     await releaseDrag({ ...partial, direction: 1 }, partial.angle, 0);
     if (token !== generation) break;
   }
 }
 export async function undo() {
-  if (!state.busy && !state.solving && state.cursor) {
+  if (state.busy || state.solving) return;
+  interruptSettling();
+  if (state.cursor) {
     pause();
     patch({ player: null });
     await perform(inverseMove(state.history[state.cursor - 1]), 'undo');
   }
 }
 export async function redo() {
-  if (!state.busy && !state.solving && state.cursor < state.history.length) {
+  if (state.busy || state.solving) return;
+  interruptSettling();
+  if (state.cursor < state.history.length) {
     pause();
     patch({ player: null });
     await perform(state.history[state.cursor], 'redo');
   }
 }
-export async function resetPuzzle() {
-  interruptSettling();
-  if (state.busy || state.solving) return;
-  pause();
+async function rewind(history: string[]) {
   patch({ busy: true });
   try {
     await animateTransition(() => patch({
       puzzle: solved(),
-      history: [],
+      history,
       cursor: 0,
       partials: [],
       player: null,
-      scramble: '',
+      scramble: history.length ? state.scramble : '',
       selected: [],
     }));
   } finally {
     patch({ busy: false });
   }
 }
+export function resetPuzzle() {
+  if (state.busy || state.solving) return;
+  pause();
+  interruptSettling();
+  return rewind([]);
+}
 export function loadPlayer(
   moves: string[],
-  title: string,
+  titleKey: string,
   bodyLength?: number,
 ) {
   if (state.busy || state.solving) return;
   pause();
-  patch({ player: { moves, title, index: 0, playing: false, bodyLength } });
+  interruptSettling();
+  patch({ player: { moves, titleKey, index: 0, playing: false, bodyLength } });
 }
 export async function next() {
   const p = state.player;
   if (!p || state.busy || state.solving || p.index >= p.moves.length)
     return false;
-  const ok = await perform(p.moves[p.index], 'player');
+  const ok = await perform(p.moves[p.index], p.titleKey === HISTORY_REPLAY ? 'redo' : 'player');
   if (ok && state.player?.moves === p.moves)
     patch({ player: { ...state.player, index: p.index + 1 } });
   return ok;
@@ -477,8 +489,8 @@ export async function previous() {
   const p = state.player;
   if (!p || state.busy || state.solving || !p.index) return;
   pause();
-  if (await perform(inverseMove(p.moves[p.index - 1]), 'undo'))
-    patch({ player: { ...p, index: p.index - 1, playing: false } });
+  if (await perform(inverseMove(p.moves[p.index - 1]), 'undo') && state.player?.moves === p.moves)
+    patch({ player: { ...state.player, index: p.index - 1 } });
 }
 export async function play() {
   if (!state.player || state.busy || state.solving) return;
@@ -493,10 +505,10 @@ export async function play() {
   if (token === generation && state.player)
     patch({ player: { ...state.player, playing: false } });
 }
-export async function seek(target: number) {
-  interruptSettling();
+export function seek(target: number) {
   if (!state.player || state.busy || state.solving) return;
   pause();
+  interruptSettling();
   const p = state.player!;
   target = Math.max(0, Math.min(p.moves.length, Math.round(target)));
   const backwards = target < p.index;
@@ -504,53 +516,44 @@ export async function seek(target: number) {
     ? p.moves.slice(target, p.index).reverse().map(inverseMove)
     : p.moves.slice(p.index, target);
   if (!moves.length) return;
-  if (!state.partials.length) {
-    const history = backwards ? state.history : [...state.history.slice(0, state.cursor), ...moves];
-    patch({
-      puzzle: apply(state.puzzle, moves),
-      history,
-      cursor: backwards ? state.cursor - moves.length : history.length,
-      player: { ...p, index: target, playing: false },
-    });
-    return;
-  }
-  if (!canPerformSequence(moves)) return;
-  for (const token of moves) {
-    if (!(await perform(token, backwards ? 'undo' : 'player', true))) return;
-    patch({
-      player: {
-        ...state.player!,
-        index: state.player!.index + (backwards ? -1 : 1),
-        playing: false,
-      },
-    });
-  }
+  const partials = sequencePartials(moves);
+  if (!partials) return;
+  const history = backwards || p.titleKey === HISTORY_REPLAY
+    ? state.history
+    : [...state.history.slice(0, state.cursor), ...moves];
+  patch({
+    puzzle: apply(state.puzzle, moves),
+    partials,
+    history,
+    cursor: state.cursor + (backwards ? -moves.length : moves.length),
+    player: { ...p, index: target, playing: false },
+  });
 }
-function canPerformSequence(moves: string[]) {
+function sequencePartials(moves: string[]) {
   let partials = state.partials;
-  if (!partials.length) return true;
   for (const token of moves) {
+    if (!partials.length) break;
     const move = parseMove(token),
       conflicts = partials.filter((p) => turnsConflict(p, move));
     if (!canAlign(conflicts)) {
       notify(tx('legacy.m512'));
-      return false;
+      return null;
     }
     partials = partialsAfterMove(
       partials.filter((p) => !conflicts.includes(p)),
       move,
     );
   }
-  return true;
+  return partials;
 }
 export async function applyInstant(moves: string[]) {
-  interruptSettling();
   if (state.busy || state.solving) return;
+  interruptSettling();
   pause();
-  if (!canPerformSequence(moves)) return;
-  await align(true);
+  if (!sequencePartials(moves)) return;
   patch({ busy: true });
   try {
+    if (state.partials.length) await startAlignment();
     await animateTransition(() => {
       const history = [...state.history.slice(0, state.cursor), ...moves];
       patch({
@@ -567,16 +570,21 @@ export async function applyInstant(moves: string[]) {
 }
 export async function replayHistory() {
   if (state.busy || state.solving) return;
+  interruptSettling();
   const moves = state.history.slice(0, state.cursor);
-  await resetPuzzle();
-  loadPlayer(moves, tx('legacy.m393'));
+  if (!moves.length) return;
+  pause();
+  const token = generation;
+  await rewind(state.history);
+  if (token !== generation) return;
+  loadPlayer(moves, HISTORY_REPLAY);
   void play();
 }
 export function runAlgorithm(input: string) {
   try {
     const moves = parseAlgorithm(input);
     if (!moves.length) throw new Error(tx('legacy.m491'));
-    loadPlayer(moves, tx('legacy.m513'));
+    loadPlayer(moves, 'legacy.m513');
     void play();
   } catch (error) {
     notify((error as Error).message);
@@ -608,6 +616,7 @@ export async function startSolve() {
       type: 'module',
     });
     worker.onmessage = (event) => {
+      if (request !== solveGeneration) return;
       if (event.data.status) patch({ solveStatus: event.data.status });
       else if (event.data.error) {
         cancelSolve();
@@ -616,13 +625,14 @@ export async function startSolve() {
         patch({ solving: false, solveStatus: '' });
         loadPlayer(
           event.data.result.moves,
-          tx('legacy.m365'),
+          'legacy.m365',
           event.data.result.bodyLength,
         );
         void play();
       }
     };
     worker.onerror = () => {
+      if (request !== solveGeneration) return;
       cancelSolve();
       notify(tx('legacy.m516'));
     };

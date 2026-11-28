@@ -53,6 +53,7 @@ play,
 applyInstant,
 allowMoves,
 replayHistory,
+hasScrambleCheckpoint,
 stopReplay,
 HISTORY_REPLAY_TITLE,
 notify,
@@ -150,6 +151,7 @@ export default function CubeApp({
   async function newScramble() {
     if (getState().solving) return;
     await alignCube();
+    if (getState().busy || getState().solving) return;
     const moves = scramble();
     if (!allowMoves(moves)) return;
     patch({
@@ -434,7 +436,7 @@ export default function CubeApp({
               ) : (
                 <button
                   className="wide-button"
-                  disabled={locked || !s.history.length}
+                  disabled={locked || !s.cursor}
                   onClick={() => anchorPanel('inspect', replayHistory)}
                 >
                   {tx('legacy.m151')}
@@ -443,7 +445,7 @@ export default function CubeApp({
               )}
               <button
                 className="wide-button"
-                disabled={locked || !s.scramble || s.cursor < s.scrambleCursor}
+                disabled={locked || !hasScrambleCheckpoint(s)}
                 onClick={() => restoreHistory(s.history, s.scrambleCursor)}
               >
                 {tx('legacy.m152')}
