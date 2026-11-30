@@ -22,6 +22,7 @@ import {
   createRenderer,
   createStudio,
   pixelRatio,
+  releaseRenderer,
   renderOverlay,
   updateShadowQuality,
 } from '@/lib/rendering/viewport';
@@ -90,7 +91,7 @@ export default memo(function Viewport() {
       : createPuzzleOptimizer(renderer, 'cube', mechanicalMeshes, [
           ...stickers.values(),
         ]);
-    attachOptimizer(renderer, scene, key, optimizer);
+    const detachOptimizer = attachOptimizer(renderer, scene, key, optimizer);
     // Fixed mechanical details keep their local matrices until layout changes.
     scene.traverse((object) => {
       object.updateMatrix();
@@ -381,11 +382,11 @@ export default memo(function Viewport() {
       renderer.domElement.removeEventListener('webglcontextlost', loss);
       const disposeResources = () => {
         surface.dispose();
+        detachOptimizer();
         optimizer?.dispose();
         model.dispose();
         studio.dispose();
-        renderer.dispose();
-        renderer.forceContextLoss();
+        releaseRenderer(renderer);
       };
       if (warming) void warmup.then(disposeResources);
       else disposeResources();

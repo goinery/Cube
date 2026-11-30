@@ -25,6 +25,7 @@ createPuzzleOptimizer,
 createRenderer,
 createStudio,
 pixelRatio,
+releaseRenderer,
 updateShadowQuality,
 } from '@/lib/rendering/viewport';
 import { useEffect,useRef,useState } from 'react';
@@ -59,7 +60,7 @@ export default function PuzzleViewport({ session }: { session: Session }) {
         mechanics.push(object);
     });
     const optimizer = createPuzzleOptimizer(renderer, def.id, mechanics, caps);
-    attachOptimizer(renderer, scene, key, optimizer);
+    const detachOptimizer = attachOptimizer(renderer, scene, key, optimizer);
     const grain = createPlasticGrain(renderer.capabilities.getMaxAnisotropy());
     model.capMaterials.forEach((material) => {
       material.bumpMap = grain;
@@ -447,13 +448,13 @@ export default function PuzzleViewport({ session }: { session: Session }) {
       canvas.remove();
       hiddenMaps.dispose();
       selection.dispose();
+      detachOptimizer();
       optimizer.dispose();
       model.dispose();
       model.capMaterials.forEach((material) => material.map?.dispose());
       grain.dispose();
       studio.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
+      releaseRenderer(renderer);
       session.setCamera({
         fit: () => {},
         reset: () => {},

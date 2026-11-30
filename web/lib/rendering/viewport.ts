@@ -8,7 +8,8 @@ type StudioPuzzleId,
 } from '@/puzzles/config';
 import type { FaceDefinition } from '@/puzzles/engine/types';
 import { RenderOptimizer } from './render-optimizer';
-import { StudioEnvironment } from './studio';
+import { acquireRenderer, studioEnvironment } from './studio-renderer';
+export { releaseRenderer } from './studio-renderer';
 
 export function pixelRatio(
   quality: Quality,
@@ -26,17 +27,15 @@ export function pixelRatio(
 }
 
 export function createRenderer(id: StudioPuzzleId) {
-  const renderer = new T.WebGLRenderer({
-    antialias: true,
-    alpha: true,
-    powerPreference: 'high-performance',
-  });
+  const renderer = acquireRenderer();
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = DEFAULTS.exposure;
   renderer.setClearColor(0, 0);
-  renderer.setPixelRatio(pixelRatio(PUZZLE_DEFAULTS[id].settings.quality));
+  const ratio = pixelRatio(PUZZLE_DEFAULTS[id].settings.quality);
+  if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
   renderer.shadowMap.enabled = PUZZLE_DEFAULTS[id].render.shadows;
+  renderer.shadowMap.needsUpdate = renderer.shadowMap.enabled;
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.domElement.style.touchAction = 'none';
@@ -118,13 +117,9 @@ export function createStudio(
     .add(target);
   camera.up.copy(initial.up);
   camera.lookAt(target);
-  const environment = new StudioEnvironment(),
-    pmrem = new T.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(environment, DEFAULTS.environment.blur);
+  const env = studioEnvironment(renderer);
   scene.environment = env.texture;
   scene.environmentIntensity = DEFAULTS.environment.intensity;
-  environment.dispose();
-  pmrem.dispose();
   const ambient = DEFAULTS.hemisphere;
   scene.add(
     new T.HemisphereLight(ambient.sky, ambient.ground, ambient.intensity),
@@ -190,7 +185,10 @@ export function attachOptimizer(
   optimizer: RenderOptimizer | null,
 ) {
   if (optimizer) scene.add(optimizer.group);
-  const drawShadows = renderer.shadowMap.render.bind(renderer.shadowMap);
+  const shadowMap = renderer.shadowMap;
+  // Keep the original method identity for teardown; both calls below supply its receiver.
+  // oxlint-disable-next-line typescript/unbound-method
+  const drawShadows = shadowMap.render;
   // Three collects the colour list first. Separate light-view instances keep
   // camera culling from removing off-screen shadow casters.
   renderer.shadowMap.render = (lights, shadowScene, shadowCamera) => {
@@ -199,11 +197,11 @@ export function attachOptimizer(
       !renderer.shadowMap.enabled ||
       !renderer.shadowMap.needsUpdate
     )
-      return drawShadows(lights, shadowScene, shadowCamera);
+      return drawShadows.call(shadowMap, lights, shadowScene, shadowCamera);
     key.shadow.updateMatrices(key);
     optimizer.prepareShadow(key.shadow.camera);
     try {
-      drawShadows(lights, shadowScene, shadowCamera);
+      drawShadows.call(shadowMap, lights, shadowScene, shadowCamera);
     } finally {
       optimizer.restoreCamera();
     }
@@ -213,6 +211,10 @@ export function attachOptimizer(
       configurable: true,
       get: () => optimizer?.stats,
     });
+  return () => {
+    shadowMap.render = drawShadows;
+    if (import.meta.env.DEV) Reflect.deleteProperty(renderer.domElement, 'renderStats');
+  };
 }
 
 export function createPuzzleOptimizer(

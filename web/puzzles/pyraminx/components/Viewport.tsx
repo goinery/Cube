@@ -39,6 +39,7 @@ createPuzzleOptimizer,
 createRenderer,
 createStudio,
 pixelRatio,
+releaseRenderer,
 renderOverlay,
 } from '@/lib/rendering/viewport';
 import { warmRenderer } from '@/lib/rendering/warmup';
@@ -87,7 +88,7 @@ export default memo(function PyraminxViewport() {
     const optimizer = createPuzzleOptimizer(renderer, 'pyraminx', mechanics, [
       ...model.tiles.values(),
     ]);
-    attachOptimizer(renderer, scene, key, optimizer);
+    const detachOptimizer = attachOptimizer(renderer, scene, key, optimizer);
     const projections = createHiddenProjections(model.tiles, (face) =>
       cameraActions.face(face),
     );
@@ -417,13 +418,13 @@ export default memo(function PyraminxViewport() {
       detachViewport();
       canvas.removeEventListener('webglcontextlost', contextLost);
       const disposeResources = () => {
+        detachOptimizer();
         optimizer.dispose();
         model.dispose();
         projections.dispose();
         surface.dispose();
         studio.dispose();
-        renderer.dispose();
-        renderer.forceContextLoss();
+        releaseRenderer(renderer);
       };
       if (warming) void warmup.then(disposeResources);
       else disposeResources();
