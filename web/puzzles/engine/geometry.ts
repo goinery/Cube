@@ -30,6 +30,7 @@ export function honeycombTexture(anisotropy: number) {
       ctx.stroke();
     }
   const texture = new T.CanvasTexture(canvas);
+  texture.userData.opaque = true;
   texture.colorSpace = T.SRGBColorSpace;
   texture.wrapS = texture.wrapT = T.RepeatWrapping;
   texture.anisotropy = Math.min(8, anisotropy);

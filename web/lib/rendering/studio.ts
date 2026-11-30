@@ -46,6 +46,7 @@ function drawChassisRelief() {
 let reliefImage: HTMLCanvasElement | undefined;
 export function createChassisRelief(anisotropy: number) {
   const texture = new CanvasTexture(reliefImage ??= drawChassisRelief());
+  texture.userData.opaque = true;
   texture.wrapS = texture.wrapT = RepeatWrapping;
   texture.anisotropy = Math.min(anisotropy, 8);
   return texture;

@@ -1,5 +1,12 @@
 import * as T from 'three';
 
+function hasSolidAlpha(material: T.Material) {
+  return material instanceof T.MeshStandardMaterial &&
+    !material.transparent && material.blending === T.NormalBlending &&
+    material.opacity === 1 && !material.vertexColors && !material.alphaMap &&
+    (!material.map || material.map.userData.opaque === true);
+}
+
 /** Fade only the mechanics; cap materials and auxiliary views are untouched. */
 export class MinimalRenderer {
   /** A cached shadow map needs refreshing when mechanical parts start or stop casting. */
@@ -11,6 +18,7 @@ export class MinimalRenderer {
       opacity: number;
       lastOpacity: number;
       transparent: boolean;
+      solidAlpha: boolean;
       visible: boolean;
       depthWrite: boolean;
     }
@@ -37,10 +45,15 @@ export class MinimalRenderer {
           : [object.material]) {
           if (capMaterials.has(material) || this.materials.has(material))
             continue;
+          // Both passes can use Three's opacity uniform. The solid pass still
+          // writes depth, draws with opaque objects and has blending disabled.
+          const solidAlpha = hasSolidAlpha(material);
+          if (solidAlpha) material.blending = T.NoBlending;
           this.materials.set(material, {
             opacity: material.opacity,
             lastOpacity: material.opacity,
             transparent: material.transparent,
+            solidAlpha,
             visible: material.visible,
             depthWrite: material.depthWrite,
           });
@@ -62,6 +75,8 @@ export class MinimalRenderer {
         original.opacity = material.opacity;
       const transparent = this.weight < 1 || original.transparent;
       if (material.transparent !== transparent) {
+        if (original.solidAlpha)
+          material.blending = transparent ? T.NormalBlending : T.NoBlending;
         material.transparent = transparent;
         material.needsUpdate = true;
       }
