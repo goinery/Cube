@@ -7,10 +7,12 @@ import {
   type Mesh,
 } from 'three';
 import type { RenderSource } from './render-optimizer';
+import { indexTriangleGeometry } from './indexed-geometry';
 
 export interface BatchOptions {
   shadows?: boolean;
   batchCaps?: boolean;
+  paintedCaps?: boolean;
   multiDraw?: boolean;
 }
 
@@ -28,6 +30,9 @@ export interface GeometryBatch {
 }
 
 type VisibilityTest = (source: RenderSource) => boolean;
+// Large runs benefit from native instancing. Small runs share a multi-draw
+// command with other geometry of the same material and vertex layout.
+const multiDrawGroupLimit = 8;
 
 function createInstanceBatch(
   geometry: BufferGeometry,
@@ -40,29 +45,27 @@ function createInstanceBatch(
   return { sources, draw, previous: [], versions: [] };
 }
 
-function createGeometryBatch(
+export function createGeometryBatch(
   sources: RenderSource[],
   material: Material,
-  depthOnly = false,
+  geometryFor: (source: RenderSource) => BufferGeometry,
 ): GeometryBatch {
+  const slots = new Map<BufferGeometry, number>();
   let vertices = 0;
   let indices = 0;
-  for (const { mesh } of sources) {
-    vertices += mesh.geometry.attributes.position.count;
-    indices += mesh.geometry.index?.count ?? 0;
+  for (const source of sources) {
+    const geometry = geometryFor(source);
+    if (slots.has(geometry)) continue;
+    slots.set(geometry, -1);
+    vertices += geometry.attributes.position.count;
+    indices += geometry.index?.count ?? 0;
   }
   const draw = new BatchedMesh(sources.length, vertices, indices, material);
   draw.frustumCulled = false;
   draw.perObjectFrustumCulled = false;
   draw.sortObjects = false;
-  for (const { mesh } of sources) {
-    const geometry = depthOnly
-      ? new BufferGeometry()
-          .setAttribute('position', mesh.geometry.attributes.position)
-          .setIndex(mesh.geometry.index)
-      : mesh.geometry;
-    draw.addInstance(draw.addGeometry(geometry));
-  }
+  for (const geometry of slots.keys()) slots.set(geometry, draw.addGeometry(geometry));
+  for (const source of sources) draw.addInstance(slots.get(geometryFor(source))!);
   return { draw, sources, versions: [] };
 }
 
@@ -80,11 +83,17 @@ function buildSurfaceBatches(
   mechanics: Mesh[],
   caps: Mesh[],
   byMesh: ReadonlyMap<Mesh, RenderSource>,
-  geometryCache: GeometryCache,
+  geometryFor: (source: RenderSource) => BufferGeometry,
   options: BatchOptions,
 ) {
   const batches: InstanceBatch[] = [];
   const surfaceBatches: GeometryBatch[] = [];
+  const instance = (sources: RenderSource[], geometry: BufferGeometry) => {
+    const mesh = sources[0].mesh;
+    const batch = createInstanceBatch(geometry, mesh.material, sources);
+    batch.draw.receiveShadow = mesh.receiveShadow;
+    batches.push(batch);
+  };
   const grouped = new Map<string, RenderSource[]>();
   for (const mesh of mechanics) {
     const source = byMesh.get(mesh);
@@ -95,7 +104,7 @@ function buildSurfaceBatches(
       ? mesh.material
       : [mesh.material];
     const key = [
-      geometryCache.get(mesh.geometry).uuid,
+      geometryFor(source).uuid,
       ...materials.map((m) => m.uuid),
       mesh.castShadow,
       mesh.receiveShadow,
@@ -103,15 +112,16 @@ function buildSurfaceBatches(
     groupSource(grouped, key, source);
   }
 
-  const singletons = new Map<string, RenderSource[]>();
+  const smallGroups = new Map<string, RenderSource[]>();
   for (const sources of grouped.values()) {
     const mesh = sources[0].mesh;
+    const geometry = geometryFor(sources[0]);
     if (
       options.multiDraw &&
-      sources.length === 1 &&
+      sources.length <= multiDrawGroupLimit &&
       !Array.isArray(mesh.material)
     ) {
-      const layout = Object.entries(mesh.geometry.attributes)
+      const layout = Object.entries(geometry.attributes)
         .map(([name, attribute]) =>
           [
             name,
@@ -125,23 +135,22 @@ function buildSurfaceBatches(
       const key = [
         mesh.material.uuid,
         mesh.receiveShadow,
-        Boolean(mesh.geometry.index),
+        Boolean(geometry.index),
         layout,
       ].join(':');
-      groupSource(singletons, key, sources[0]);
+      for (const source of sources) groupSource(smallGroups, key, source);
       continue;
     }
-    const batch = createInstanceBatch(
-      geometryCache.get(mesh.geometry),
-      mesh.material,
-      sources,
-    );
-    batch.draw.receiveShadow = mesh.receiveShadow;
-    batches.push(batch);
+    instance(sources, geometry);
   }
-  for (const sources of singletons.values()) {
+  for (const sources of smallGroups.values()) {
     const mesh = sources[0].mesh;
-    const batch = createGeometryBatch(sources, mesh.material as Material);
+    const geometry = geometryFor(sources[0]);
+    if (sources.every((source) => geometryFor(source) === geometry)) {
+      instance(sources, geometry);
+      continue;
+    }
+    const batch = createGeometryBatch(sources, mesh.material as Material, geometryFor);
     batch.draw.receiveShadow = mesh.receiveShadow;
     surfaceBatches.push(batch);
   }
@@ -154,8 +163,9 @@ function buildSurfaceBatches(
         groupSource(capGroups, cap.material, source);
     }
     for (const [material, sources] of capGroups) {
-      const batch = createGeometryBatch(sources, material);
+      const batch = createGeometryBatch(sources, material, geometryFor);
       batch.draw.receiveShadow = sources[0].mesh.receiveShadow;
+      batch.draw.renderOrder = -1;
       for (const { mesh } of sources) mesh.layers.set(1);
       surfaceBatches.push(batch);
     }
@@ -166,6 +176,7 @@ function buildSurfaceBatches(
 function buildShadowBatches(
   groups: Map<BufferGeometry, RenderSource[]>,
   material: Material,
+  geometryFor: (source: RenderSource) => BufferGeometry,
   multiDraw = false,
 ) {
   const shadowBatches: InstanceBatch[] = [];
@@ -175,8 +186,8 @@ function buildShadowBatches(
 
   // Opaque parts share one shadow material regardless of their colour or photo.
   for (const [geometry, sources] of groups) {
-    if (multiDraw && sources.length === 1) {
-      (geometry.index ? indexed : nonIndexed).push(sources[0]);
+    if (multiDraw && sources.length <= multiDrawGroupLimit) {
+      (geometry.index ? indexed : nonIndexed).push(...sources);
       continue;
     }
     const batch = createInstanceBatch(geometry, material, sources);
@@ -185,7 +196,7 @@ function buildShadowBatches(
   }
   for (const sources of [indexed, nonIndexed]) {
     if (!sources.length) continue;
-    const batch = createGeometryBatch(sources, material, true);
+    const batch = createGeometryBatch(sources, material, geometryFor);
     batch.draw.castShadow = true;
     depthBatches.push(batch);
   }
@@ -201,21 +212,43 @@ export function buildRenderBatches(
   options: BatchOptions,
 ) {
   const geometryCache = new GeometryCache();
+  const surface = new Map<BufferGeometry, BufferGeometry>();
+  const drawGeometries = new Set<BufferGeometry>();
+  const surfaceFor = (source: RenderSource) => {
+    const geometry = geometryCache.get(source.mesh.geometry);
+    let draw = surface.get(geometry);
+    if (!draw) {
+      draw = indexTriangleGeometry(geometry);
+      surface.set(geometry, draw);
+      if (draw !== geometry) drawGeometries.add(draw);
+    }
+    return draw;
+  };
+  const depth = new Map<BufferGeometry, BufferGeometry>();
+  const depthCache = new GeometryCache();
+  const depthFor = (source: RenderSource) => depth.get(source.mesh.geometry)!;
   const shadowGroups = new Map<BufferGeometry, RenderSource[]>();
   if (options.shadows !== false) {
     for (const source of sources) {
       if (source.mesh.castShadow) {
-        groupSource(
-          shadowGroups,
-          geometryCache.get(source.mesh.geometry),
-          source,
-        );
+        const original = source.mesh.geometry;
+        let draw = depth.get(original);
+        if (!draw) {
+          const positions = new BufferGeometry()
+            .setAttribute('position', original.attributes.position)
+            .setIndex(original.index);
+          draw = depthCache.get(indexTriangleGeometry(positions));
+          drawGeometries.add(draw);
+          depth.set(original, draw);
+        }
+        groupSource(shadowGroups, draw, source);
       }
     }
   }
   return {
-    ...buildSurfaceBatches(mechanics, caps, byMesh, geometryCache, options),
-    ...buildShadowBatches(shadowGroups, shadowMaterial, options.multiDraw),
+    ...buildSurfaceBatches(mechanics, caps, byMesh, surfaceFor, options),
+    ...buildShadowBatches(shadowGroups, shadowMaterial, depthFor, options.multiDraw),
+    drawGeometries,
   };
 }
 

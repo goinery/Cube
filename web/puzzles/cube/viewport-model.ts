@@ -1,6 +1,7 @@
 import { PUZZLE_DEFAULTS } from '@/puzzles/config';
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { indexTriangleGeometry } from '@/lib/rendering/indexed-geometry';
 import { disposeMeshes } from '@/lib/rendering/resources';
 import { createChassisRelief,createPlasticGrain } from '@/lib/rendering/studio';
 import { createTileGeometry } from './geometry';
@@ -144,7 +145,7 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
     magnet: magnetMaterial,
     socket: sleeveMaterial,
   });
-  const clipGeo = new RoundedBoxGeometry(0.065, 0.055, 0.14, 2, 0.012);
+  const clipGeo = indexTriangleGeometry(new RoundedBoxGeometry(0.065, 0.055, 0.14, 2, 0.012));
   const centerHousing = createCenterHousing(chassisMaterial, plastic);
   const centerGeometry = createCenterGeometries();
   for (const p of pieces) {
@@ -268,6 +269,7 @@ export function createCubeModel(pieces: Piece[], anisotropy: number) {
         clipMaterials.set(s.id, clipMaterial);
         for (const x of [-0.29, 0.29]) {
           const clip = new T.Mesh(clipGeo, clipMaterial);
+          clip.userData.clip = true;
           clip.position.set(x, 0.22, 0);
           clips.add(clip);
         }

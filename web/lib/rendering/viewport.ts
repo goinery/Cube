@@ -228,6 +228,7 @@ export function createPuzzleOptimizer(
     multiDraw,
     occlusion: profile.occlusion === 'coverage' ? 'coverage' : undefined,
     batchCaps: multiDraw && id !== 'cube' && id !== 'pyraminx',
+    paintedCaps: id === 'cube' || id === 'pyraminx',
   });
 }
 
