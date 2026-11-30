@@ -1,6 +1,5 @@
 import * as T from 'three';
 import { ConvexHull, type HalfEdge } from 'three/addons/math/ConvexHull.js';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CAP_MITER_CLEARANCE, trimCapVertex } from '@/lib/rendering/cap-seams';
 import { bounds } from './appearance';
 import type { Definition, FaceDefinition, TileDefinition, V2 } from './types';
@@ -106,8 +105,11 @@ export function capGeometry(
       .addScaledVector(right, x)
       .addScaledVector(up, y)
       .addScaledVector(faceNormal, z)
-      .sub(home)
-      .toArray(positions, cursor * 3);
+      .sub(home);
+    const offset = cursor * 3;
+    positions[offset] = world.x;
+    positions[offset + 1] = world.y;
+    positions[offset + 2] = world.z;
     uv[cursor * 2] = (x - rect.x) / rect.w;
     uv[cursor * 2 + 1] = (y - rect.y) / rect.h;
     world
@@ -115,8 +117,10 @@ export function capGeometry(
       .multiplyScalar(normal.x)
       .addScaledVector(up, normal.y)
       .addScaledVector(faceNormal, normal.z)
-      .normalize()
-      .toArray(normals, cursor * 3);
+      .normalize();
+    normals[offset] = world.x;
+    normals[offset + 1] = world.y;
+    normals[offset + 2] = world.z;
     const shade = z < -0.026 ? 0.82 + ((z + 0.045) / 0.019) * 0.18 : 1;
     colors.fill(shade, cursor * 3, cursor * 3 + 3);
     cursor++;
@@ -257,14 +261,24 @@ export function shellGeometry(
   const positions: number[] = [],
     uv: number[] = [],
     triangles: number[] = [];
+  const welded = new Map<string, number>();
+  // Weld at the stored float32 precision and the original 1e-5 tolerance.
+  const quantize = (value: number) => Math.trunc(Math.fround(value) * 1e5 + 0.5);
   const append = (vertex: Vertex, wrap: boolean) => {
     const { point, u, v } = vertex;
     const wrapped = wrap && u < 0;
     const slot = wrapped ? 'wrappedIndex' : 'index';
     if (vertex[slot] === -1) {
-      vertex[slot] = positions.length / 3;
-      positions.push(point.x, point.y, point.z);
-      uv.push(wrapped ? u + 2 : u, v);
+      const textureU = wrapped ? u + 2 : u;
+      const key = `${quantize(point.x)},${quantize(point.y)},${quantize(point.z)},${quantize(textureU)},${quantize(v)}`;
+      let index = welded.get(key);
+      if (index === undefined) {
+        index = positions.length / 3;
+        welded.set(key, index);
+        positions.push(point.x, point.y, point.z);
+        uv.push(textureU, v);
+      }
+      vertex[slot] = index;
     }
     triangles.push(vertex[slot]);
   };
@@ -331,14 +345,10 @@ export function shellGeometry(
     triangle(a, ai, b);
     triangle(b, ai, bi);
   }
-  const raw = new T.BufferGeometry();
-  raw.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
-  raw.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
-  const geometry = mergeVertices(raw, 1e-5);
-  raw.dispose();
-  // Weld each generated vertex once, then reconnect the triangles to the welded indices.
-  const welded = geometry.getIndex()!;
-  geometry.setIndex(triangles.map((index) => welded.getX(index)));
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  geometry.setIndex(triangles);
   geometry.computeVertexNormals();
   return geometry;
 }
